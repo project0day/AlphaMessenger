@@ -6558,6 +6558,23 @@ impl AlphaMessengerCore {
         Ok(rows.into_iter().map(MessageInfo::from).collect())
     }
 
+    /// My reaction tags in `chat_id` over its whole history, as `[emoji, count]` pairs
+    /// flattened, most used first.
+    pub fn reaction_tags(&self, chat_id: String) -> Result<Vec<String>, MessengerError> {
+        let conn = self.db.connection();
+        let rows = MessageRepo::my_reaction_counts(&conn, &chat_id)
+            .map_err(|e| MessengerError::DatabaseError { description: format!("reaction_tags: {}", e) })?;
+        Ok(rows.into_iter().flat_map(|(e, n)| [e, n.to_string()]).collect())
+    }
+
+    /// The messages I tagged with `emoji`, newest first, with the rows that fold into them.
+    pub fn tagged_messages(&self, chat_id: String, emoji: String, limit: u32, offset: u32) -> Result<Vec<MessageInfo>, MessengerError> {
+        let conn = self.db.connection();
+        let rows = MessageRepo::with_my_reaction(&conn, &chat_id, &emoji, limit, offset)
+            .map_err(|e| MessengerError::DatabaseError { description: format!("tagged_messages: {}", e) })?;
+        Ok(rows.into_iter().map(MessageInfo::from).collect())
+    }
+
     /// The messages with these ids (a search's hits drawn as tiles and cards).
     pub fn messages_by_ids(&self, ids: Vec<String>) -> Result<Vec<MessageInfo>, MessengerError> {
         let conn = self.db.connection();
@@ -8207,16 +8224,7 @@ impl AlphaMessengerCore {
     /// the servers ([Self::purge_deleted_media]). Someone else's blobs are not ours
     /// to delete: a moderator removes the message, its uploader the files.
     pub fn send_delete(&self, chat_id: String, target_id: String) -> Result<String, MessengerError> {
-        {
-            let conn = self.db.connection();
-            if let Some(target) = MessageRepo::get(&conn, &target_id).ok().flatten().filter(|t| t.sender_id == "self") {
-                let _ = PendingSendRepo::delete_by_msg(&conn, &target_id);
-                let _ = PendingMediaRepo::delete_by_msg(&conn, &target_id);
-                if let Some(media) = target.media_ref.filter(|m| !m.is_empty()) {
-                    let _ = KeyValueRepo::set(&conn, &format!("{KV_DELETED_MEDIA_PREFIX}{target_id}"), &media);
-                }
-            }
-        }
+        self.stop_own_outgoing(&self.db.connection(), &target_id);
         let msg = AlphaMessage::Delete {
             id: uuid::Uuid::new_v4().to_string(),
             target_id: target_id.clone(),
@@ -8231,6 +8239,44 @@ impl AlphaMessengerCore {
         self.queue_and_send(&chat_id, &payload_bytes, &msg_id)?;
 
         Ok(msg_id)
+    }
+
+    /// Delete for everyone every message I wrote in a chat. A few messages carry
+    /// the whole list, each receiver judges every target like a single delete.
+    /// Returns how many were deleted.
+    pub fn delete_my_messages(&self, chat_id: String) -> Result<u32, MessengerError> {
+        const CHUNK: usize = 200;
+        let ids = MessageRepo::own_live_ids(&self.db.connection(), &chat_id)
+            .map_err(|e| MessengerError::DatabaseError { description: e.to_string() })?;
+        for chunk in ids.chunks(CHUNK.min(alpha_messages::MAX_DELETE_BATCH)) {
+            let msg = AlphaMessage::DeleteMany {
+                id: uuid::Uuid::new_v4().to_string(),
+                target_ids: chunk.to_vec(),
+                seq: 0,
+            };
+            {
+                let conn = self.db.connection();
+                for target in chunk { self.stop_own_outgoing(&conn, target); }
+            }
+            for one in msg.expand_deletes() {
+                self.persist_alpha_message(&chat_id, &one, "self")?;
+            }
+            let payload_bytes = alpha_messages::serialize(&msg)
+                .map_err(|e| MessengerError::InternalError { description: e.to_string() })?;
+            self.queue_and_send(&chat_id, &payload_bytes, msg.id())?;
+        }
+        Ok(ids.len() as u32)
+    }
+
+    /// Our own message about to be deleted: it never goes out if it has not yet,
+    /// and its media is queued to leave the servers.
+    fn stop_own_outgoing(&self, conn: &alpha_database::Connection, target_id: &str) {
+        let Some(target) = MessageRepo::get(conn, target_id).ok().flatten().filter(|t| t.sender_id == "self") else { return };
+        let _ = PendingSendRepo::delete_by_msg(conn, target_id);
+        let _ = PendingMediaRepo::delete_by_msg(conn, target_id);
+        if let Some(media) = target.media_ref.filter(|m| !m.is_empty()) {
+            let _ = KeyValueRepo::set(conn, &format!("{KV_DELETED_MEDIA_PREFIX}{target_id}"), &media);
+        }
     }
 
     /// Media refs of messages deleted since the last call: the app deletes their files
@@ -10430,6 +10476,7 @@ impl AlphaMessengerCore {
         let cu_mls = Arc::clone(&self.mls_session);
         let cu_identity = Arc::clone(&self.identity);
         let cu_callback = self.callback.clone();
+        let cu_events = self.event_dispatcher.clone();
         let cu_run = self.sync_gauge.begin();
         runtime().spawn(async move {
             let _run = cu_run;
@@ -10503,7 +10550,7 @@ impl AlphaMessengerCore {
                         match ev {
                             ProcessedEvent::NewMessage { chat_id, message, .. } => {
                                 let json = serde_json::to_string(&message).unwrap_or_default();
-                                cu_callback.on_message_received(&chat_id, &json);
+                                cu_events.emit(CoreEvent::MessageReceived { chat_id, message_json: json });
                             }
                             ProcessedEvent::DeliveredReceived { chat_id, sender_id, message_ids } => {
                                 apply_delivered(&cu_db, &cu_mls, &cu_callback, &chat_id, &sender_id, &message_ids);
@@ -10615,6 +10662,7 @@ impl AlphaMessengerCore {
         let sync_manager = Arc::clone(&self.sync_manager);
         let callback = self.callback.clone();
         let gauge = self.sync_gauge.clone();
+        let rt_events = self.event_dispatcher.clone();
         // Pre-compute our own pubkey hex for the own-message skip
         // in the realtime listener (avoids re-computing on every event).
         // Needed inside the spawn to persist MLS storage after each successful
@@ -10864,7 +10912,7 @@ impl AlphaMessengerCore {
                                                 event_id_hex, chat_id, t_cb_ms,
                                                 t_cb_ms.saturating_sub(t_relay_in_ms)
                                             );
-                                            callback.on_message_received(&chat_id, &json);
+                                            rt_events.emit(CoreEvent::MessageReceived { chat_id, message_json: json });
                                         }
                                         // Transport directory — applied by
                                         // the core, never surfaced outside.
@@ -11427,7 +11475,7 @@ impl AlphaMessengerCore {
             match event {
                 ProcessedEvent::NewMessage { chat_id, message, .. } => {
                     let json = serde_json::to_string(&message).unwrap_or_default();
-                    self.callback.on_message_received(&chat_id, &json);
+                    self.event_dispatcher.emit(CoreEvent::MessageReceived { chat_id, message_json: json });
                 }
                 ProcessedEvent::DeliveredReceived { chat_id, sender_id, message_ids } => {
                     apply_delivered(&self.db, &self.mls_session, &self.callback, &chat_id, &sender_id, &message_ids);
@@ -15390,6 +15438,7 @@ impl AlphaMessengerCore {
             | AlphaMessage::ResendRequest { .. }
             | AlphaMessage::PollVote { .. }
             | AlphaMessage::PollClose { .. }
+            | AlphaMessage::DeleteMany { .. }
             | AlphaMessage::WhisperBurned { .. } => {
                 // Profile / group-metadata / role / mute / permissions / audit
                 // control messages AND delivery-layer control messages are

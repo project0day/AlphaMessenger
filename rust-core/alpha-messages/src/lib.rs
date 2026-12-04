@@ -57,4 +57,4 @@ pub use roles::{
 };
 pub use serializer::{deserialize, deserialize_batch, serialize, serialize_batch};
 pub use ttl::{compute_expiry, is_expired, seconds_remaining, TtlManager};
-pub use validator::{validate, validate_inbound};
+pub use validator::{validate, validate_inbound, MAX_DELETE_BATCH};

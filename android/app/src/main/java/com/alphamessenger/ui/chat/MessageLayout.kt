@@ -1,5 +1,6 @@
 package com.alphamessenger.ui.chat
 
+import com.alphamessenger.ui.chat.bubbles.BubbleTokens
 import com.alphamessenger.ui.theme.outBubble
 import com.alphamessenger.ui.theme.outBubbleBrush
 import androidx.compose.animation.core.animate
@@ -238,8 +239,8 @@ fun MessageLayout(
                 }.value
                 Box(
                     modifier = Modifier
-                        .padding(start = 0.dp, end = 4.dp, top = 2.dp)
-                        .size(32.dp)
+                        .padding(start = 0.dp, end = BubbleTokens.groupAvatarGap, top = 2.dp)
+                        .size(BubbleTokens.groupAvatar)
                         .clip(CircleShape)
                         .avatarBackdrop(Brush.linearGradient(listOf(grad.first, grad.second)))
                         .pointerInput(Unit) { detectTapGestures(onTap = { onAvatarClick() }) },
@@ -256,13 +257,13 @@ fun MessageLayout(
                         Text(
                             text = message.senderInitial ?: "?",
                             color = Color.White,
-                            fontSize = 13.sp,
+                            fontSize = BubbleTokens.groupAvatarInitialSp.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
             } else {
-                Spacer(Modifier.width(36.dp))
+                Spacer(Modifier.width(BubbleTokens.groupAvatar + BubbleTokens.groupAvatarGap))
             }
         }
 

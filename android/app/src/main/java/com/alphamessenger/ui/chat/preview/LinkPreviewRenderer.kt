@@ -4,6 +4,7 @@ import com.alphamessenger.ui.icons.AlphaIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,7 +30,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,7 +68,7 @@ fun LinkPreviewRenderer(
 
     Column(
         modifier = modifier
-            .width(268.dp)
+            .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Color.Black.copy(alpha = 0.12f))
             .clickable(onClick = onTap),
@@ -91,14 +92,11 @@ fun LinkPreviewRenderer(
             // From very wide to tall, like the picture; a tall cover is cut a little.
             val ratio = (dims.second.toFloat() / dims.first.coerceAtLeast(1)).coerceIn(0.5f, 1.25f)
             val view = androidx.compose.ui.platform.LocalView.current
-            val picture = remember { android.graphics.Rect() }
+            // Kept from placement; read only when ▶ is tapped (no per-frame position work).
+            val placed = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
             Box(
-                Modifier.fillMaxWidth().height((268f * ratio).dp).background(Color.Black.copy(alpha = 0.1f))
-                    .onGloballyPositioned { c ->
-                        val at = IntArray(2).also(view::getLocationOnScreen)
-                        val b = c.boundsInWindow()
-                        picture.set(at[0] + b.left.toInt(), at[1] + b.top.toInt(), at[0] + b.right.toInt(), at[1] + b.bottom.toInt())
-                    },
+                Modifier.fillMaxWidth().aspectRatio(1f / ratio).background(Color.Black.copy(alpha = 0.1f))
+                    .onPlaced { placed[0] = it },
                 contentAlignment = Alignment.Center,
             ) {
                 (full ?: small)?.let {
@@ -106,7 +104,7 @@ fun LinkPreviewRenderer(
                 }
                 if (model.video) Box(
                     Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
-                        .then(if (onPlay != null) Modifier.clickable { onPlay(android.graphics.Rect(picture)) } else Modifier),
+                        .then(if (onPlay != null) Modifier.clickable { onPlay(screenRect(view, placed[0])) } else Modifier),
                     contentAlignment = Alignment.Center,
                 ) { Icon(AlphaIcons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(34.dp)) }
             }
@@ -137,6 +135,14 @@ fun LinkPreviewRenderer(
             }
         }
     }
+}
+
+/** [c]'s bounds on the screen (empty when not placed yet). */
+private fun screenRect(view: android.view.View, c: androidx.compose.ui.layout.LayoutCoordinates?): android.graphics.Rect {
+    if (c == null || !c.isAttached) return android.graphics.Rect()
+    val at = IntArray(2).also(view::getLocationOnScreen)
+    val b = c.boundsInWindow()
+    return android.graphics.Rect(at[0] + b.left.toInt(), at[1] + b.top.toInt(), at[0] + b.right.toInt(), at[1] + b.bottom.toInt())
 }
 
 private fun cacheKey(inline: String) = "lp:" + inline.hashCode() + ":" + inline.length

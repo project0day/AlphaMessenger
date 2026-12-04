@@ -143,6 +143,16 @@ pub enum AlphaMessage {
         seq: u64,
     },
 
+    /// Many deletions in one message; each is judged and stored as its own
+    /// [AlphaMessage::Delete] (see [AlphaMessage::expand_deletes]).
+    #[serde(rename = "delete_many")]
+    DeleteMany {
+        id: String,
+        target_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_zero_seq")]
+        seq: u64,
+    },
+
     /// A disappearing (ephemeral) message.
     ///
     /// **Legacy** — retained for backward compatibility with messages
@@ -797,6 +807,7 @@ impl AlphaMessage {
             AlphaMessage::Reaction { id, .. } => id,
             AlphaMessage::Reply { id, .. } => id,
             AlphaMessage::Delete { id, .. } => id,
+            AlphaMessage::DeleteMany { id, .. } => id,
             AlphaMessage::Disappearing { id, .. } => id,
             AlphaMessage::Media { id, .. } => id,
             AlphaMessage::ReadSignal { .. } => "",
@@ -838,6 +849,7 @@ impl AlphaMessage {
             AlphaMessage::Reaction { .. } => "reaction",
             AlphaMessage::Reply { .. } => "reply",
             AlphaMessage::Delete { .. } => "delete",
+            AlphaMessage::DeleteMany { .. } => "delete_many",
             AlphaMessage::Disappearing { .. } => "disappearing",
             AlphaMessage::Media { .. } => "media",
             AlphaMessage::ReadSignal { .. } => "read_signal",
@@ -1075,6 +1087,7 @@ impl AlphaMessage {
             | AlphaMessage::Reaction { seq, .. }
             | AlphaMessage::Reply { seq, .. }
             | AlphaMessage::Delete { seq, .. }
+            | AlphaMessage::DeleteMany { seq, .. }
             | AlphaMessage::Disappearing { seq, .. }
             | AlphaMessage::Media { seq, .. } => *seq,
             _ => return None,
@@ -1160,6 +1173,7 @@ impl AlphaMessage {
             | AlphaMessage::Reaction { seq, .. }
             | AlphaMessage::Reply { seq, .. }
             | AlphaMessage::Delete { seq, .. }
+            | AlphaMessage::DeleteMany { seq, .. }
             | AlphaMessage::Disappearing { seq, .. }
             | AlphaMessage::Media { seq, .. } => *seq = new_seq,
             _ => {}
@@ -1176,15 +1190,45 @@ impl AlphaMessage {
                 | AlphaMessage::Reaction { .. }
                 | AlphaMessage::Reply { .. }
                 | AlphaMessage::Delete { .. }
+                | AlphaMessage::DeleteMany { .. }
                 | AlphaMessage::Disappearing { .. }
                 | AlphaMessage::Media { .. }
         )
+    }
+
+    /// The single deletes a `DeleteMany` stands for. Their ids derive from the
+    /// batch id, so every phone stores the same rows and a redelivery is a duplicate.
+    pub fn expand_deletes(&self) -> Vec<AlphaMessage> {
+        let AlphaMessage::DeleteMany { id, target_ids, .. } = self else { return Vec::new() };
+        let Ok(base) = uuid::Uuid::parse_str(id) else { return Vec::new() };
+        target_ids.iter().enumerate().map(|(i, target)| AlphaMessage::Delete {
+            id: uuid::Uuid::from_u128(base.as_u128() ^ (i as u128 + 1)).to_string(),
+            target_id: target.clone(),
+            seq: 0,
+        }).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_many_expands_to_stable_single_deletes() {
+        let batch = AlphaMessage::DeleteMany {
+            id: uuid::Uuid::new_v4().to_string(),
+            target_ids: vec![uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()],
+            seq: 0,
+        };
+        let wire = serde_json::to_string(&batch).unwrap();
+        let back: AlphaMessage = serde_json::from_str(&wire).unwrap();
+        let (a, b) = (batch.expand_deletes(), back.expand_deletes());
+        assert_eq!(a.len(), 2);
+        assert_eq!(a.iter().map(|m| m.id().to_string()).collect::<Vec<_>>(), b.iter().map(|m| m.id().to_string()).collect::<Vec<_>>());
+        assert_ne!(a[0].id(), a[1].id());
+        assert_ne!(a[0].id(), batch.id());
+        assert!(a.iter().all(|m| crate::validator::validate(m).is_ok()));
+    }
 
     #[test]
     fn silent_is_optional_on_the_wire() {

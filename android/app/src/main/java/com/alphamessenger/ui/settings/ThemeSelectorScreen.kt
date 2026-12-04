@@ -122,17 +122,27 @@ fun ThemeSelectorScreen(
     // Resolve color scheme for the preview (animated)
     val previewScheme = remember(currentVariant, activeCustom) { activeCustom?.scheme() ?: schemeFor(currentVariant) }
 
+    // A photo is tuned (dim, blur) before it goes on: (photo, picked just now).
+    var photoEdit by remember { mutableStateOf<Pair<ChatWallpaper.Gallery, Boolean>?>(null) }
+    val pickScope = rememberCoroutineScope()
     val galleryPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
-        if (uri != null) {
-            val path = copyWallpaperToInternal(ctx, uri)
-            if (path != null) {
-                themeViewModel.setChatWallpaper(
-                    ChatWallpaper.Gallery(id = "gallery:$path", uri = "file://$path")
-                )
-            }
+        if (uri != null) pickScope.launch {
+            val path = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { copyWallpaperToInternal(ctx, uri) }
+            if (path != null) photoEdit = ChatWallpaper.Gallery(id = "gallery:$path", uri = "file://$path") to true
         }
+    }
+    photoEdit?.let { (photo, fresh) ->
+        WallpaperPhotoEditor(
+            photo = photo, scheme = previewScheme,
+            onCancel = {
+                if (fresh) File(photo.uri.removePrefix("file://")).delete()
+                photoEdit = null
+            },
+            onApply = { tuned -> themeViewModel.setChatWallpaper(tuned); photoEdit = null },
+        )
+        return
     }
 
     // "Your background" (colour or gradient) opens over Appearance.
@@ -172,6 +182,40 @@ fun ThemeSelectorScreen(
         )
         return
     }
+
+    // Every theme in the order the page lists them, to try on before applying.
+    val presetLabels = CustomTheme.PRESETS.map { presetName(it) }
+    val options = remember(customThemes, presetLabels) {
+        (DARK_THEMES + LIGHT_THEMES).map { ThemeOption("v:" + it.variant.name, it.name, schemeFor(it.variant), editable = false) } +
+            CustomTheme.PRESETS.mapIndexed { i, p -> ThemeOption("p:" + p.id, presetLabels[i], p.scheme(), editable = true) } +
+            customThemes.map { ThemeOption("c:" + it.id, it.name, it.scheme(), editable = true) }
+    }
+    var previewAt by remember { mutableStateOf<Int?>(null) }
+    fun presetOf(key: String) = CustomTheme.PRESETS.indexOfFirst { "p:" + it.id == key }
+    previewAt?.let { start ->
+        ThemePreviewPager(
+            options = options, start = start, wallpaper = wallpaper, msgFontFactor = msgScale, bubbleRadius = bubbleRadius,
+            onCancel = { previewAt = null },
+            onApply = { o ->
+                hapticTick(ctx)
+                val id = o.key.substringAfter(':')
+                // Collection themes are worn by their own id, like the user's.
+                if (o.key.startsWith("v:")) themeViewModel.setTheme(AlphaThemeVariant.valueOf(id))
+                else themeViewModel.useCustomTheme(id)
+                previewAt = null
+            },
+            onEdit = { o ->
+                val id = o.key.substringAfter(':')
+                editingTheme = if (o.key.startsWith("p:")) {
+                    val i = presetOf(o.key)
+                    CustomTheme.PRESETS[i].copy(id = CustomTheme.newId(), name = presetLabels[i]) to true
+                } else customThemes.first { it.id == id } to false
+                previewAt = null
+            },
+        )
+        return
+    }
+    fun openPreview(key: String) { hapticTick(ctx); previewAt = options.indexOfFirst { it.key == key }.coerceAtLeast(0) }
 
     deletingTheme?.let { t ->
         androidx.compose.material3.AlertDialog(
@@ -249,10 +293,7 @@ fun ThemeSelectorScreen(
                     ThemeCardRow(
                         themes = DARK_THEMES,
                         currentVariant = currentVariant.takeIf { activeCustom == null },
-                        onSelect = { variant ->
-                            hapticTick(ctx)
-                            themeViewModel.setTheme(variant)
-                        },
+                        onSelect = { variant -> openPreview("v:" + variant.name) },
                     )
 
                     // --- 2b. Theme cards — Light ---
@@ -260,11 +301,23 @@ fun ThemeSelectorScreen(
                     ThemeCardRow(
                         themes = LIGHT_THEMES,
                         currentVariant = currentVariant.takeIf { activeCustom == null },
-                        onSelect = { variant ->
-                            hapticTick(ctx)
-                            themeViewModel.setTheme(variant)
-                        },
+                        onSelect = { variant -> openPreview("v:" + variant.name) },
                     )
+
+                    // --- 2c. The collection: ready themes, tried on like the rest ---
+                    SectionLabel(stringResource(R.string.theme_editor_presets), colors)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CustomTheme.PRESETS.forEachIndexed { i, p ->
+                            val scheme = remember(p) { p.scheme() }
+                            ThemeMiniCard(
+                                name = presetLabels[i], scheme = scheme, selected = activeCustom?.id == p.id, currentColors = colors,
+                                onClick = { openPreview("p:" + p.id) },
+                            )
+                        }
+                    }
 
                     // --- 2b'. Own themes: "+ Own" and the ones made (tap again to edit) ---
                     SectionLabel(stringResource(R.string.theme_custom_section), colors)
@@ -293,10 +346,7 @@ fun ThemeSelectorScreen(
                             val scheme = remember(t) { t.scheme() }
                             ThemeMiniCard(
                                 name = t.name, scheme = scheme, selected = selected, currentColors = colors,
-                                onClick = {
-                                    hapticTick(ctx)
-                                    if (selected) editingTheme = t to false else themeViewModel.useCustomTheme(t.id)
-                                },
+                                onClick = { openPreview("c:" + t.id) },
                                 onLongClick = { hapticTick(ctx); deletingTheme = t },
                             )
                         }
@@ -366,24 +416,34 @@ fun ThemeSelectorScreen(
                     SectionLabel(stringResource(R.string.theme_chat_bg), colors)
                     SectionCard(colors) {
                         SubLabel(stringResource(R.string.wp_ready), colors)
+                        // Default, the flat colours, then every gradient: one scrolling row.
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             WallpaperTile(
                                 selected = wallpaper is ChatWallpaper.Default,
                                 colors = colors,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.width(64.dp),
                                 onClick = { themeViewModel.setChatWallpaper(ChatWallpaper.Default) },
                                 fill = { Box(Modifier.fillMaxSize().background(colors.bgChat)) },
                                 label = stringResource(R.string.theme_default),
                             )
-                            com.alphamessenger.ui.theme.WALLPAPER_SHOWN.forEach { g ->
+                            WALLPAPER_SOLID_PRESETS.forEach { s ->
                                 SwatchTile(
-                                    selected = (wallpaper as? ChatWallpaper.Gradient)?.id == g.id,
+                                    selected = wallpaper.id == s.id,
+                                    brush = androidx.compose.ui.graphics.SolidColor(s.color),
+                                    colors = colors,
+                                    modifier = Modifier.size(64.dp),
+                                    onClick = { themeViewModel.setChatWallpaper(s) },
+                                )
+                            }
+                            WALLPAPER_PRESETS.forEach { g ->
+                                SwatchTile(
+                                    selected = wallpaper.id == g.id,
                                     brush = Brush.linearGradient(listOf(g.start, g.end)),
                                     colors = colors,
-                                    modifier = Modifier.weight(1f).padding(bottom = 15.dp),
+                                    modifier = Modifier.size(64.dp),
                                     onClick = { themeViewModel.setChatWallpaper(g) },
                                 )
                             }
@@ -481,6 +541,20 @@ fun ThemeSelectorScreen(
                             Icon(AlphaIcons.Outlined.Image, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.theme_from_gallery), color = colors.textPrimary, fontSize = 14.sp)
+                        }
+                        (wallpaper as? ChatWallpaper.Gallery)?.let { photo ->
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(14.dp))
+                                    .border(1.dp, colors.alphaBorder, RoundedCornerShape(14.dp))
+                                    .clickable { photoEdit = photo to false },
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(AlphaIcons.Outlined.Brightness4, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.wp_photo_tune), color = colors.textPrimary, fontSize = 14.sp)
+                            }
                         }
                     }
 
@@ -864,24 +938,8 @@ internal fun LiveChatPreview(
                     is ChatWallpaper.Pattern -> com.alphamessenger.ui.theme.PatternWallpaper(
                         wallpaper.spec, Modifier.fillMaxSize(), dark = scheme.bgPrimary.luminance() < 0.5f)
                     is ChatWallpaper.Gallery -> {
-                        val ctx = LocalContext.current
-                        val bitmap = remember(wallpaper.uri) {
-                            runCatching {
-                                ctx.contentResolver.openInputStream(android.net.Uri.parse(wallpaper.uri))
-                                    ?.use { input -> android.graphics.BitmapFactory.decodeStream(input) }
-                                    ?.asImageBitmap()
-                            }.getOrNull()
-                        }
-                        if (bitmap != null) {
-                            Image(
-                                bitmap = bitmap,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Box(Modifier.fillMaxSize().background(animBgChat))
-                        }
+                        Box(Modifier.fillMaxSize().background(animBgChat))
+                        com.alphamessenger.ui.theme.ChatWallpaperBackground(wallpaper, Modifier.fillMaxSize())
                     }
                 }
 

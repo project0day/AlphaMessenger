@@ -219,6 +219,7 @@ fun PatternEditorScreen(start: PatternSpec?, startRecipe: Int, onBack: () -> Uni
                         }
                     }
                 }
+                HexColorField(hsv.color, onColor = { hsv.set(it); put(it) })
                 androidx.compose.runtime.key(target, dark) {
                 Label(stringResource(R.string.wp_hue))
                 SliderBar(

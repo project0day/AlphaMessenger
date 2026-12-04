@@ -7,9 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.alphamessenger.R
 import com.alphamessenger.data.AlphaCoreRepository
 import com.alphamessenger.ui.chat.MessageUiLabels
-import com.alphamessenger.ui.chat.toMessageUi
-import com.alphamessenger.ui.chat.markWhispers
-import com.alphamessenger.ui.chat.isOneTime
 import com.alphamessenger.util.Strings
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -152,12 +149,55 @@ class ContactInfoViewModel @Inject constructor(
         profileSyncPrefs.edit().putLong("ts:$chatId", System.currentTimeMillis()).apply()
     }
 
-    private val _uiState = MutableStateFlow(ContactInfoUiState(chatId = chatId))
+    private val _uiState = MutableStateFlow(ContactInfoUiState(chatId = chatId, sharedLoading = !chatId.startsWith("peer_")))
     val uiState: StateFlow<ContactInfoUiState> = _uiState.asStateFlow()
 
+    // Opened with no shared media in memory: read it alongside the page, not after it.
+    private var earlyShared: kotlinx.coroutines.Job? = null
+
     init {
+        seedFromChatRow()
+        if (_uiState.value.sharedLoading && chatId.isNotBlank()) earlyShared = viewModelScope.launch(Dispatchers.IO) {
+            runCatching { loadShared(repository.getIdentityInfo().npub) }
+                .onFailure { _uiState.value = _uiState.value.copy(sharedLoading = false) }
+        }
         loadChatInfo()
         observeLiveUpdates()
+    }
+
+    /**
+     * The first frame shows the page from what is already in memory: the chat row
+     * (picture, count, the kind of group), the peer as the chat shows them, and the
+     * shared media preloaded while the chat was open. The core's answers replace it.
+     */
+    private fun seedFromChatRow() {
+        if (chatId.startsWith("peer_") || com.alphamessenger.assistant.isAssistantChat(chatId)) return
+        val chat = repository.chatInfoNow(chatId) ?: return
+        val isGroup = chat.chatType == "group"
+        val cfg = if (isGroup) com.alphamessenger.ui.channel.ChannelCfg.parse(chat.channelSettings) else null
+        val count = chat.memberCount.toInt()
+        // A direct chat's own row holds a key-derived name, never the peer's.
+        val peer = if (isGroup) null else ContactInfoCache.header(chatId)
+        val seeded = _uiState.value.copy(
+            isLoading = false,
+            isGroup = isGroup,
+            displayName = peer?.first
+                ?: chat.name?.takeIf { isGroup && it.isNotBlank() }
+                ?: strings.get(if (isGroup) R.string.group_chat else R.string.private_chat),
+            avatarPath = peer?.second ?: chat.avatarPath,
+            statusLine = when {
+                cfg?.on == true -> strings.plural(R.plurals.channel_subscribers, count, count)
+                isGroup -> strings.plural(R.plurals.chat_members, count, count)
+                else -> strings.get(R.string.chat_e2ee_subtitle)
+            },
+            description = chat.description,
+            memberCount = count,
+            isMuted = chat.mutedUntil > 0u,
+            channel = cfg?.takeIf { it.on },
+            groupCfg = cfg?.takeIf { !it.on },
+            sharedLoading = true,
+        )
+        _uiState.value = ContactInfoCache.sharedNow(chatId)?.let { withShared(seeded, it) } ?: seeded
     }
 
     /**
@@ -393,28 +433,15 @@ class ContactInfoViewModel @Inject constructor(
 
     fun reload() = loadChatInfo()
 
-    /**
-     * The chat's shared media, each kind over the whole history (the same kinds the
-     * search uses); an album's parts listed one by one. Whispers and view-once never.
-     */
+    private fun withShared(st: ContactInfoUiState, s: SharedMediaSet): ContactInfoUiState = st.copy(
+        sharedMedia = s.media, sharedFiles = s.files, sharedMusic = s.music, sharedVoice = s.voice, sharedLinks = s.links,
+        sharedMediaCount = s.count, sharedLoading = false,
+    )
+
+    /** The chat's shared media read again; what is already shown stays until it lands. */
     private suspend fun loadShared(ownNpub: String) {
-        val whisperIds = repository.whisperIds(chatId)
-        suspend fun shared(vararg kinds: String): List<com.alphamessenger.ui.chat.MessageUi> =
-            repository.chatMedia(chatId, kinds.toList(), limit = SHARED_PAGE)
-                .map { it.toMessageUi(ownNpub, messageLabels) }
-                .markWhispers(whisperIds)
-                .filter { !it.isDeleted && !it.isOneTime }
-                .flatMap { m -> if (m.mediaType == "album") m.albumItems.orEmpty() else listOf(m) }
-        val media = shared("media").filter { !it.isSticker }
-        val files = shared("file", "doc", "app", "archive")
-        val music = shared("music")
-        val voice = shared("voice", "round")
-        val links = shared("link")
-        _uiState.value = _uiState.value.copy(
-            sharedMedia = media, sharedFiles = files, sharedMusic = music, sharedVoice = voice, sharedLinks = links,
-            sharedMediaCount = media.size + files.size + music.size + voice.size + links.size,
-            sharedLoading = false,
-        )
+        val s = ContactInfoCache.loadShared(repository, messageLabels, chatId, ownNpub)
+        _uiState.value = withShared(_uiState.value, s)
     }
 
     private suspend fun verifiedNow(chatId: String): Boolean = runCatching {
@@ -747,7 +774,7 @@ class ContactInfoViewModel @Inject constructor(
                     return@launch
                 }
                 // The row the chat list already holds; the full list only when it has none.
-                val chat = repository.chatInfoNow(chatId)
+                val chat = repository.chatInfoFresh(chatId)
                     ?: repository.listChats(includeRequests = true).find { it.id == chatId }
                 if (chat == null) {
                     _uiState.value = _uiState.value.copy(isLoading = false, error = strings.get(R.string.chat_not_found))
@@ -789,18 +816,6 @@ class ContactInfoViewModel @Inject constructor(
                 val bio = peerProfile?.bio.orEmpty()
                 val description = chat.description
 
-                // Shared media: each kind over the WHOLE history, sorted by the core
-                // (the same kinds the search uses). An album is one message: its parts
-                // are listed one by one. A whisper or a view-once is never shared media.
-                // Read after the page is shown (below): a chat full of photos and videos
-                // must not hold the profile behind a spinner.
-                val keep = _uiState.value.takeIf { it.chatId == chatId }
-                val media = keep?.sharedMedia.orEmpty()
-                val files = keep?.sharedFiles.orEmpty()
-                val music = keep?.sharedMusic.orEmpty()
-                val voice = keep?.sharedVoice.orEmpty()
-                val links = keep?.sharedLinks.orEmpty()
-                val mediaCount = keep?.sharedMediaCount ?: 0
 
                 // Real group member list (G-1) via FFI list_group_members → JSON.
                 val members = if (isGroup) {
@@ -860,7 +875,7 @@ class ContactInfoViewModel @Inject constructor(
                     }
                 }
 
-                _uiState.value = ContactInfoUiState(
+                val built = ContactInfoUiState(
                     chatId = chatId,
                     isGroup = isGroup,
                     isLoading = false,
@@ -909,15 +924,17 @@ class ContactInfoViewModel @Inject constructor(
                     else emptyList(),
                     isMuted = chat.mutedUntil > 0u,
                     isVerified = !isGroup && verifiedNow(chatId),
-                    sharedMediaCount = mediaCount,
-                    sharedMedia = media,
-                    sharedFiles = files,
-                    sharedMusic = music,
-                    sharedVoice = voice,
-                    sharedLinks = links,
                 )
-                _uiState.value = withSecret(_uiState.value).copy(sharedLoading = keep == null || keep.sharedMediaCount == 0)
-                loadShared(ownNpub)
+                // Shared media and presence have their own readers: what they show stays.
+                val shown = withSecret(built)
+                val cur = _uiState.value
+                _uiState.value = shown.copy(
+                    sharedMediaCount = cur.sharedMediaCount, sharedMedia = cur.sharedMedia, sharedFiles = cur.sharedFiles,
+                    sharedMusic = cur.sharedMusic, sharedVoice = cur.sharedVoice, sharedLinks = cur.sharedLinks,
+                    sharedLoading = cur.sharedLoading,
+                    presenceStatus = cur.presenceStatus, presenceText = cur.presenceText, presenceLastSeen = cur.presenceLastSeen,
+                )
+                if (earlyShared == null) loadShared(ownNpub) else earlyShared = null
                 if (!isGroup && _uiState.value.secretOrigin.isEmpty()) watchPeerPresence()
                 // G-7: a 1:1 info card resolved this peer's nick + avatar — route
                 // it into any pending "Requests" thumbnail for the same npub.
@@ -998,18 +1015,7 @@ class ContactInfoViewModel @Inject constructor(
 
     fun leaveChat(onDone: () -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
-            if (_uiState.value.isGroup) {
-                val me = runCatching { repository.getIdentityInfo().npub }.getOrNull().orEmpty()
-                val myName = runCatching { repository.getMyProfile()?.displayName }.getOrNull().orEmpty()
-                val shown = myName.ifBlank { strings.get(R.string.chat_member_fallback) }
-                // Visible chat notice (sent while we're still a member) + audit.
-                // A notice in the chat — not in a channel's feed. (The core
-                // tells the owner we leave, whichever way we leave.)
-                if (_uiState.value.channel == null) runCatching { repository.sendText(chatId, com.alphamessenger.ui.chat.buildLeaveNotice(shown)) }
-            }
-            runCatching { repository.leaveChat(chatId) }
-            // The leaver's own copy of the group closes & is removed.
-            runCatching { repository.deleteChat(chatId) }
+            leaveGroupChat(repository, strings, chatId, _uiState.value.isGroup, _uiState.value.channel != null)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onDone() }
         }
     }
@@ -1117,5 +1123,3 @@ internal fun roleRank(role: String): Int = when (role) {
     else -> 0
 }
 
-/** How many of each kind the profile shows (newest first). */
-private const val SHARED_PAGE = 600

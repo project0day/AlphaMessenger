@@ -898,6 +898,15 @@ Nostr sert de transport.</string>
     <string name="chat_mute">Désactiver les notifications</string>
     <string name="chat_scroll_to_top">Aller en haut</string>
     <string name="chat_clear_history">Effacer l\'historique</string>
+    <string name="chat_delete_mine">Supprimer tous mes messages</string>
+    <string name="chat_delete_mine_body">Tous les messages que vous avez envoyés dans ce groupe seront supprimés pour tous les membres. Cette action est irréversible.</string>
+    <string name="chat_delete_mine_none">Vous n\'avez aucun message dans ce groupe.</string>
+    <string name="chat_delete_mine_failed">Impossible de supprimer vos messages.</string>
+    <plurals name="chat_delete_mine_done">
+        <item quantity="one">%1$d message supprimé</item>
+        <item quantity="many">%1$d messages supprimés</item>
+        <item quantity="other">%1$d messages supprimés</item>
+    </plurals>
     <string name="chat_delete_chat">Supprimer la discussion</string>
     <string name="chat_viewonce_viewed">Vu</string>
     <string name="chat_viewonce_open">Vue unique</string>
@@ -930,6 +939,11 @@ Nostr sert de transport.</string>
     <string name="chat_cancel_send">Annuler l\'envoi</string>
     <string name="chat_save_to_saved">Enregistrer dans les messages enregistrés</string>
     <string name="chat_save_to_gallery">Enregistrer dans la galerie</string>
+    <string name="msg_filter_title">Filtre des messages</string>
+    <string name="msg_filter_words">Masquer les messages contenant ces mots</string>
+    <string name="msg_filter_hint">Séparés par des virgules. Fonctionne dans les groupes et les chaînes ; vos propres messages ne sont jamais masqués.</string>
+    <string name="chat_copy_photo">Copier la photo</string>
+    <string name="chat_photo_copied">Photo copiée</string>
     <string name="chat_select">Sélectionner</string>
     <string name="chat_select_text">Sélectionner le texte</string>
     <string name="chat_reply_quote">Répondre</string>
@@ -1039,7 +1053,6 @@ Nostr sert de transport.</string>
     <string name="chat_error_invite">Échec de l\'invitation : %1$s</string>
     <string name="chat_error_remove_member">Échec de la suppression : %1$s</string>
     <string name="chat_error_leave">Échec de la sortie : %1$s</string>
-    <string name="chat_error_clear_chat">Échec du nettoyage de la discussion : %1$s</string>
     <string name="media_document">Document</string>
     <string name="media_downloaded">Téléchargé</string>
     <string name="common_open">Ouvrir</string>
@@ -1495,6 +1508,8 @@ Nostr sert de transport.</string>
     <string name="group_delete_confirm_text">Le groupe sera supprimé pour tous les membres. C\'est irréversible.</string>
     <string name="group_add_members">Ajouter des membres</string>
     <string name="group_action_add">Ajouter</string>
+    <string name="group_action_invite">Inviter</string>
+    <string name="group_leave_row">Quitter le groupe</string>
     <string name="group_action_link">Lien</string>
     <string name="group_chat_open">Ouvert</string>
     <string name="group_perm_all">Tous les membres</string>
@@ -2100,9 +2115,9 @@ Nostr sert de transport.</string>
     <!-- Own themes -->
     <string name="theme_custom_section">Mes thèmes</string>
     <string name="theme_custom_new">Perso</string>
-    <string name="theme_custom_hint">Touchez à nouveau votre thème pour le modifier ; appui long pour le supprimer</string>
+    <string name="theme_custom_hint">Touchez un thème pour l’essayer ; appui long sur le vôtre pour le supprimer</string>
     <string name="theme_editor_title">Thème perso</string>
-    <string name="theme_editor_presets">Points de départ</string>
+    <string name="theme_editor_presets">Sélection</string>
     <string name="theme_editor_base">Base</string>
     <string name="theme_base_dark">Sombre</string>
     <string name="theme_base_light">Clair</string>
@@ -2136,8 +2151,8 @@ Nostr sert de transport.</string>
     <string name="theme_preset_lavender">Lavande</string>
     <string name="theme_preset_sand">Sable</string>
     <!-- Chat looks -->
-    <string name="look_menu">Thème du chat</string>
-    <string name="look_title_mine">Thème du chat</string>
+    <string name="look_menu">Fond du chat</string>
+    <string name="look_title_mine">Fond du chat</string>
     <string name="look_title_channel">Apparence de la chaîne</string>
     <string name="look_title_group">Apparence du groupe</string>
     <string name="look_admin_row">Apparence</string>
@@ -2271,6 +2286,10 @@ Nostr sert de transport.</string>
     <string name="owner_delete_body_group">« %1$s » sera supprimé pour tous les membres. Pour le céder, ouvrez les infos du groupe.</string>
     <string name="music_shuffle">Aléatoire</string>
     <string name="music_repeat">Répéter</string>
+    <string name="music_sleep">Minuterie</string>
+    <string name="music_sleep_off">Non</string>
+    <string name="music_sleep_min">%1$d min</string>
+    <string name="music_sleep_left">Arrêt dans %1$s</string>
     <string name="history_newcomers">Historique pour les nouveaux</string>
     <string name="history_newcomers_group_hint">Les nouveaux membres verront les 100 derniers messages</string>
     <string name="history_newcomers_channel_hint">Les nouveaux abonnés verront les 100 dernières publications avec commentaires</string>
@@ -2986,4 +3005,11 @@ Nostr sert de transport.</string>
     <string name="profile_action_qr">Code QR</string>
     <string name="verify_state_verified">Vérifié</string>
     <string name="verify_state_unverified">Non vérifié</string>
+    <string name="common_apply">Appliquer</string>
+    <string name="wp_photo_title">Photo en fond</string>
+    <string name="wp_dim">Assombrir</string>
+    <string name="wp_blur">Flou</string>
+    <string name="wp_photo_tune">Assombrir et flouter</string>
+    <string name="theme_preview_chat">Discussion</string>
+    <string name="theme_preview_home">Accueil</string>
 </resources>

@@ -19,6 +19,9 @@ const MIN_TTL_SECONDS: u32 = 5;
 /// Maximum TTL for disappearing messages (24 hours).
 const MAX_TTL_SECONDS: u32 = 86_400;
 
+/// The most deletes one `DeleteMany` carries; senders split longer lists.
+pub const MAX_DELETE_BATCH: usize = 500;
+
 /// Validate a message's structure and content.
 ///
 /// # Errors
@@ -55,6 +58,7 @@ pub fn validate_inbound(message: &AlphaMessage) -> Result<()> {
             len("caption", caption.as_deref().unwrap_or(""), TEXT)
         }
         AlphaMessage::DeliveredSignal { message_ids, .. } => count("message_ids", message_ids.len(), 2_000),
+        AlphaMessage::DeleteMany { target_ids, .. } => count("target_ids", target_ids.len(), MAX_DELETE_BATCH),
         // Call signalling rides here: an SDP offer is several kilobytes.
         AlphaMessage::ChatState { state, .. } => len("state", state, TEXT),
         AlphaMessage::ProfileUpdate { display_name, bio, avatar_jpeg_base64, cover_jpeg_base64, status, .. } => {
@@ -137,6 +141,10 @@ pub fn validate(message: &AlphaMessage) -> Result<()> {
                 AlphaMessage::Delete { id, target_id, .. } => {
             validate_id(id)?;
             validate_id(target_id)?;
+        }
+        AlphaMessage::DeleteMany { id, target_ids, .. } => {
+            validate_id(id)?;
+            for t in target_ids { validate_id(t)?; }
         }
         AlphaMessage::Disappearing {
             id,

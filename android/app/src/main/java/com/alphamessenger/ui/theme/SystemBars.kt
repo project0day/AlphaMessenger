@@ -42,6 +42,18 @@ object SystemBars {
         navRequests.removeAll { it.first === owner }
     }
 
+    /** Navigation hosts on screen: their screens draw their own strips, the window only requests. */
+    private val screenHosts = androidx.compose.runtime.mutableStateListOf<Any>()
+    val screensDrawOwnScrim: Boolean get() = screenHosts.isNotEmpty()
+
+    fun attachScreenHost(owner: Any) {
+        if (screenHosts.none { it === owner }) screenHosts.add(owner)
+    }
+
+    fun detachScreenHost(owner: Any) {
+        screenHosts.removeAll { it === owner }
+    }
+
     var statusColor by mutableStateOf<Color?>(null)
     var lightIcons by mutableStateOf<Boolean?>(null)
 

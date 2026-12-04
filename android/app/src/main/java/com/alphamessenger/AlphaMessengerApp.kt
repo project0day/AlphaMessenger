@@ -41,6 +41,11 @@ class AlphaMessengerApp : Application(), Configuration.Provider, coil3.Singleton
 
     private val tag = "AlphaMessengerApp"
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.alphamessenger.ui.chat.bubbles.MemoryTrim.onTrim(level)
+    }
+
     @Inject
     lateinit var repository: AlphaCoreRepository
 
@@ -67,6 +72,7 @@ class AlphaMessengerApp : Application(), Configuration.Provider, coil3.Singleton
     override fun onCreate() {
         super.onCreate()
         com.alphamessenger.ui.theme.PatternIcons.init(this)
+        com.alphamessenger.ui.chat.MessageFilters.load(this)
         // The Tor process hosts only Tor: none of the app starts there.
         if (processName().endsWith(":tor")) return
 

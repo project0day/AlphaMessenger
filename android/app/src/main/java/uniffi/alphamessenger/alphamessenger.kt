@@ -1461,6 +1461,12 @@ internal open class UniffiVTableCallbackInterfaceAlphaMessengerCallback(
 
 
 
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1611,6 +1617,8 @@ internal interface UniffiLib : Library {
     ): Int
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_delete_message_local(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_delete_my_messages(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_delete_my_story(`ptr`: Pointer,`storyId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_delete_pending_media(`ptr`: Pointer,`msgId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1869,6 +1877,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_purge_deleted_media(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_reaction_tags(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_read_receipts_enabled(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_refresh_leaf_binding(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2058,6 +2068,8 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_sweep_expired_messages(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_sync_health_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_tagged_messages(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,`limit`: Int,`offset`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_take_armed_send(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -2345,6 +2357,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_delete_message_local(
     ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_delete_my_messages(
+    ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_delete_my_story(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_delete_pending_media(
@@ -2603,6 +2617,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_purge_deleted_media(
     ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_reaction_tags(
+    ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_read_receipts_enabled(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_refresh_leaf_binding(
@@ -2792,6 +2808,8 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_sweep_expired_messages(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_sync_health_json(
+    ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_tagged_messages(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_take_armed_send(
     ): Short
@@ -3074,6 +3092,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_delete_message_local() != 37419.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_delete_my_messages() != 3198.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_delete_my_story() != 23256.toShort()) {
@@ -3463,6 +3484,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_purge_deleted_media() != 25088.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_reaction_tags() != 56296.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_read_receipts_enabled() != 19842.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3746,6 +3770,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_sync_health_json() != 5646.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_tagged_messages() != 48916.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_take_armed_send() != 39404.toShort()) {
@@ -4403,6 +4430,8 @@ public interface AlphaMessengerCoreInterface {
     
     fun `deleteMessageLocal`(`messageId`: kotlin.String)
     
+    fun `deleteMyMessages`(`chatId`: kotlin.String): kotlin.UInt
+    
     fun `deleteMyStory`(`storyId`: kotlin.String)
     
     fun `deletePendingMedia`(`msgId`: kotlin.String)
@@ -4670,6 +4699,8 @@ public interface AlphaMessengerCoreInterface {
     
     fun `purgeDeletedMedia`()
     
+    fun `reactionTags`(`chatId`: kotlin.String): List<kotlin.String>
+    
     fun `readReceiptsEnabled`(): kotlin.Boolean
     
     fun `refreshLeafBinding`(`chatId`: kotlin.String): kotlin.Boolean
@@ -4862,6 +4893,8 @@ public interface AlphaMessengerCoreInterface {
     fun `sweepExpiredMessages`(): kotlin.ULong
     
     fun `syncHealthJson`(): kotlin.String
+    
+    fun `taggedMessages`(`chatId`: kotlin.String, `emoji`: kotlin.String, `limit`: kotlin.UInt, `offset`: kotlin.UInt): List<MessageInfo>
     
     fun `takeArmedSend`(`chatId`: kotlin.String): kotlin.Long
     
@@ -5731,6 +5764,19 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
 }
     }
     
+    
+
+    
+    @Throws(MessengerException::class)override fun `deleteMyMessages`(`chatId`: kotlin.String): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_delete_my_messages(
+        it, FfiConverterString.lower(`chatId`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -7336,6 +7382,19 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     
     
 
+    
+    @Throws(MessengerException::class)override fun `reactionTags`(`chatId`: kotlin.String): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_reaction_tags(
+        it, FfiConverterString.lower(`chatId`),_status)
+}
+    }
+    )
+    }
+    
+
     override fun `readReceiptsEnabled`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithPointer {
@@ -8500,6 +8559,19 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     }
     
 
+    
+    @Throws(MessengerException::class)override fun `taggedMessages`(`chatId`: kotlin.String, `emoji`: kotlin.String, `limit`: kotlin.UInt, `offset`: kotlin.UInt): List<MessageInfo> {
+            return FfiConverterSequenceTypeMessageInfo.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_tagged_messages(
+        it, FfiConverterString.lower(`chatId`),FfiConverterString.lower(`emoji`),FfiConverterUInt.lower(`limit`),FfiConverterUInt.lower(`offset`),_status)
+}
+    }
+    )
+    }
+    
+
     override fun `takeArmedSend`(`chatId`: kotlin.String): kotlin.Long {
             return FfiConverterLong.lift(
     callWithPointer {
@@ -9305,6 +9377,12 @@ sealed class CoreEvent {
         companion object
     }
     
+    data class MessageReceived(
+        val `chatId`: kotlin.String, 
+        val `messageJson`: kotlin.String) : CoreEvent() {
+        companion object
+    }
+    
 
     
     companion object
@@ -9328,6 +9406,10 @@ public object FfiConverterTypeCoreEvent : FfiConverterRustBuffer<CoreEvent>{
                 FfiConverterString.read(buf),
                 )
             3 -> CoreEvent.DeliveryUpdate(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            4 -> CoreEvent.MessageReceived(
                 FfiConverterString.read(buf),
                 FfiConverterString.read(buf),
                 )
@@ -9363,6 +9445,14 @@ public object FfiConverterTypeCoreEvent : FfiConverterRustBuffer<CoreEvent>{
                 + FfiConverterString.allocationSize(value.`status`)
             )
         }
+        is CoreEvent.MessageReceived -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`chatId`)
+                + FfiConverterString.allocationSize(value.`messageJson`)
+            )
+        }
     }
 
     override fun write(value: CoreEvent, buf: ByteBuffer) {
@@ -9386,6 +9476,12 @@ public object FfiConverterTypeCoreEvent : FfiConverterRustBuffer<CoreEvent>{
                 buf.putInt(3)
                 FfiConverterString.write(value.`messageId`, buf)
                 FfiConverterString.write(value.`status`, buf)
+                Unit
+            }
+            is CoreEvent.MessageReceived -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`chatId`, buf)
+                FfiConverterString.write(value.`messageJson`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

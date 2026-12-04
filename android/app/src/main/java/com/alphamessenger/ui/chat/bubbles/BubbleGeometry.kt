@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.Color
@@ -46,11 +47,17 @@ fun Modifier.bubbleShell(
     contentPadding: PaddingValues = BubbleTokens.contentPadding(isOutgoing, showTail),
     /** Message id — publishes the bubble bounds for the viewer's element flight. */
     registerId: String? = null,
+    /**
+     * Clip the content to the shape: only for content that reaches the edges (media, a map).
+     * A path clip is redone on the render thread every frame over the whole bubble, and on a
+     * text many screens tall it stalled every scroll frame; padded content needs no clip.
+     */
+    clipContent: Boolean = registerId != null,
 ): Modifier = if (LocalBubbleFilled.current) bubbleShellOf(
-    isOutgoing, bubbleShape, Color.Transparent, maxWidth, onTap, onLongPress, contentPadding, registerId, null,
+    isOutgoing, bubbleShape, Color.Transparent, maxWidth, onTap, onLongPress, contentPadding, registerId, null, clipContent,
 ) else bubbleShellOf(
     isOutgoing, bubbleShape, bubbleColor, maxWidth, onTap, onLongPress, contentPadding, registerId,
-    bubbleBrush(isOutgoing, bubbleColor),
+    bubbleBrush(isOutgoing, bubbleColor), clipContent,
 )
 
 /** Inside a bubble that already paints its shape (a quote above media): the inner shell draws no fill. */
@@ -80,6 +87,7 @@ private fun Modifier.bubbleShellOf(
     contentPadding: PaddingValues,
     registerId: String?,
     fill: androidx.compose.ui.graphics.Brush?,
+    clipContent: Boolean,
 ): Modifier = this
     .widthIn(max = maxWidth)
     .then(
@@ -87,10 +95,52 @@ private fun Modifier.bubbleShellOf(
             com.alphamessenger.ui.chat.media.MediaSourceRegistry.put(registerId, it.boundsInWindow())
         } else Modifier,
     )
-    .clipDrawing(bubbleShape)
-    .then(if (fill != null) Modifier.background(fill) else Modifier.background(bubbleColor))
+    .then(
+        when {
+            clipContent -> Modifier.clipDrawing(bubbleShape)
+                .then(if (fill != null) Modifier.background(fill) else Modifier.background(bubbleColor))
+            fill != null -> Modifier.bubblePaint(bubbleShape, fill)
+            bubbleColor.alpha > 0f -> Modifier.bubblePaint(bubbleShape, androidx.compose.ui.graphics.SolidColor(bubbleColor))
+            else -> Modifier
+        },
+    )
     .combinedClickable(onClick = onTap, onLongClick = onLongPress)
     .padding(contentPadding)
+
+/**
+ * Fills [shape] with [brush]. A bubble outline is a free path; one the GPU cannot draw
+ * directly is rasterized into a mask on the CPU, and on a bubble several screens tall that
+ * mask was rebuilt and uploaded every scroll frame. Such a bubble is painted as its two
+ * short end bands (small paths the GPU keeps cached) and its straight middle as a plain
+ * rectangle, cut on whole pixels so no seam shows. The outline itself is unchanged.
+ */
+private fun Modifier.bubblePaint(shape: Shape, brush: androidx.compose.ui.graphics.Brush): Modifier = drawWithCache {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    // One shader for the whole bubble, so a gradient runs across the pieces unbroken.
+    val paint = (brush as? androidx.compose.ui.graphics.ShaderBrush)
+        ?.let { androidx.compose.ui.graphics.ShaderBrush(it.createShader(size)) } ?: brush
+    val caps = (shape as? com.alphamessenger.ui.chat.BubbleShape)?.capHeights(size, this)
+    val top = caps?.let { kotlin.math.ceil(it.first) } ?: 0f
+    val bottom = caps?.let { kotlin.math.floor(size.height - it.second) } ?: 0f
+    if (outline !is androidx.compose.ui.graphics.Outline.Generic || caps == null || bottom - top < size.height / 2f) {
+        return@drawWithCache onDrawBehind { drawOutline(outline, paint) }
+    }
+    fun band(from: Float, to: Float) = androidx.compose.ui.graphics.Path().apply {
+        op(
+            outline.path,
+            androidx.compose.ui.graphics.Path().apply { addRect(androidx.compose.ui.geometry.Rect(0f, from, size.width, to)) },
+            androidx.compose.ui.graphics.PathOperation.Intersect,
+        )
+    }
+    val head = band(0f, top)
+    val tail = band(bottom, size.height)
+    val middle = band(top, bottom).getBounds()
+    onDrawBehind {
+        drawPath(head, paint)
+        drawRect(paint, middle.topLeft, middle.size)
+        drawPath(tail, paint)
+    }
+}
 
 /**
  * Clips what is drawn to [shape] without a clipping layer. A layer clip also

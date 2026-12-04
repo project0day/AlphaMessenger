@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import com.alphamessenger.data.AlphaCoreRepository
 import uniffi.alphamessenger.ChatInfo
@@ -116,6 +117,11 @@ class ChatListViewModel @Inject constructor(
     val repository: AlphaCoreRepository
 ) : ViewModel() {
 
+    // Reload requests while one runs fold into a single next one: a burst of
+    // incoming messages costs two list loads, not one per message.
+    private val reloads = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        .also { ch -> viewModelScope.launch(Dispatchers.IO) { for (r in ch) loadChatsNow() } }
+
     /** What the list header says instead of the logo; null — nothing to say. */
     enum class SyncStatus { WAITING_NETWORK, CONNECTING, UPDATING }
 
@@ -158,6 +164,47 @@ class ChatListViewModel @Inject constructor(
     /** Members of a group (its profile sheet's line). */
     suspend fun memberCount(chatId: String): Int =
         runCatching { repository.chatMemberCount(chatId) }.getOrDefault(0)
+
+    /** What the group's profile sheet shows past its name: faces, rights, the leave row. */
+    suspend fun groupSheet(chatId: String): com.alphamessenger.ui.chat.GroupSheetInfo = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val chat = repository.chatInfoNow(chatId)
+        val cfg = repository.channelCfg(chatId)
+        val channel = cfg.on
+        val anon = cfg.anon
+        val members = runCatching { org.json.JSONArray(repository.listGroupMembers(chatId)) }.getOrNull()
+        val rows = (0 until (members?.length() ?: 0)).map { members!!.getJSONObject(it) }
+        val myRole = rows.firstOrNull { it.optBoolean("is_self") }?.optString("role").orEmpty()
+        val admin = myRole == "owner" || myRole == "admin"
+        val whoInvites = runCatching { repository.groupPermissions(chatId).second }.getOrDefault("admins")
+        com.alphamessenger.ui.chat.GroupSheetInfo(
+            description = chat?.description.orEmpty(),
+            // A channel keeps its subscribers to itself. A hidden owner is the group itself,
+            // so their face never shows; the other members do.
+            faces = if (channel) emptyList() else rows
+                .filter { !it.optBoolean("is_self") && !(anon && it.optString("role") == "owner") }
+                .sortedByDescending { it.optString("avatar_path").isNotBlank() }
+                .take(5)
+                .map { com.alphamessenger.ui.chat.GroupFace(it.optString("display_name"), it.optString("avatar_path"), it.optString("sender_id")) },
+            muted = (chat?.mutedUntil ?: 0u) > 0u,
+            channel = channel,
+            mayInvite = admin || (!channel && whoInvites == "all"),
+            // The owner decides the group's fate first, on the info page.
+            mayLeave = myRole != "owner",
+        )
+    }
+
+    fun setGroupMuted(chatId: String, muted: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repository.muteChat(chatId, if (muted) Long.MAX_VALUE else 0L) }.onSuccess { loadChats() }
+        }
+    }
+
+    fun leaveGroup(chatId: String, channel: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            com.alphamessenger.ui.contacts.leaveGroupChat(repository, strings, chatId, isGroup = true, isChannel = channel)
+            loadChats()
+        }
+    }
 
 
     // --- Tab enum ---
@@ -285,7 +332,36 @@ class ChatListViewModel @Inject constructor(
         }
     }
 
-    /** The peer's video avatar ("" = none). */
+    private var opening: String? = null
+
+    /**
+     * Opens a chat. One not shown before in this run waits up to [OPEN_WAIT_MS] for its
+     * first page ([ChatOpenPrefetch]) so it appears with its messages, not empty.
+     */
+    fun openChat(chatId: String, open: () -> Unit) {
+        if (opening != null) return
+        if (com.alphamessenger.ui.chat.ConversationSnapshotCache.get(chatId) != null) { open(); return }
+        opening = chatId
+        val rows = viewModelScope.async(Dispatchers.IO) {
+            runCatching { repository.getMessages(chatId, com.alphamessenger.ui.chat.ChatOpenPrefetch.PAGE, 0u) }.getOrNull()
+        }
+        com.alphamessenger.ui.chat.ChatOpenPrefetch.put(chatId, rows)
+        viewModelScope.launch {
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(OPEN_WAIT_MS) { rows.await() }
+                open()
+            } finally {
+                opening = null
+            }
+        }
+    }
+
+    /** When the peer was last seen, unix seconds (0 = unknown or hidden). */
+    suspend fun peerLastSeen(chatId: String): Long {
+        val hex = _uiState.value.peerHexByChat[chatId]?.takeIf { it.isNotBlank() } ?: return 0L
+        return runCatching { repository.presenceLastSeen(hex) }.getOrDefault(0L)
+    }
+
     suspend fun peerBio(chatId: String): String {
         val ownNpub = runCatching { repository.getIdentityInfo().npub }.getOrNull().orEmpty()
         val sid = runCatching { repository.resolvePeerSenderId(chatId, ownNpub) }.getOrNull().orEmpty()
@@ -387,115 +463,115 @@ class ChatListViewModel @Inject constructor(
         }
     }
 
-    fun loadChats() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            try {
-                val allChats = repository.listChats()
-                // Order both lists by recent activity (newest first), pinned on top
-                // — so a chat/GROUP that just received a message jumps to the top.
-                // lastMessageAt is RFC3339, so string compare == chronological.
-                val recency = compareByDescending<ChatInfo> { it.pinnedAt > 0u }
-                    .thenByDescending { it.lastMessageAt.ifBlank { it.createdAt } }
-                val directChats = allChats.filter { it.chatType != "group" }.sortedWith(recency)
-                var channelIds = allChats.filter { it.chatType == "group" && repository.channelCfg(it.id).also { cfg -> com.alphamessenger.ui.channel.ChannelCfgCache.put(it.id, cfg) }.on }.map { it.id }.toSet()
-                // A comment is never a chat's last message (the core keeps it in its post's discussion).
-                val groupChats = allChats.filter { it.chatType == "group" }.sortedWith(recency)
-                val ownNpub = runCatching { repository.getIdentityInfo().npub }.getOrNull().orEmpty()
-                // Requests: left out of every list above; listed on their own.
-                val pending = repository.chatRequests()
-                val requestChats = if (pending.isEmpty()) emptyList() else {
-                    val byId = repository.listChats(includeRequests = true).associateBy { it.id }
-                    pending.mapNotNull { byId[it.chatId] }
+    fun loadChats() { reloads.trySend(Unit) }
+
+    private suspend fun loadChatsNow() {
+        _uiState.update { it.copy(isLoading = true, error = null) }
+        try {
+            val allChats = repository.listChats()
+            // Order both lists by recent activity (newest first), pinned on top
+            // — so a chat/GROUP that just received a message jumps to the top.
+            // lastMessageAt is RFC3339, so string compare == chronological.
+            val recency = compareByDescending<ChatInfo> { it.pinnedAt > 0u }
+                .thenByDescending { it.lastMessageAt.ifBlank { it.createdAt } }
+            val directChats = allChats.filter { it.chatType != "group" }.sortedWith(recency)
+            var channelIds = allChats.filter { it.chatType == "group" && repository.channelCfg(it.id).also { cfg -> com.alphamessenger.ui.channel.ChannelCfgCache.put(it.id, cfg) }.on }.map { it.id }.toSet()
+            // A comment is never a chat's last message (the core keeps it in its post's discussion).
+            val groupChats = allChats.filter { it.chatType == "group" }.sortedWith(recency)
+            val ownNpub = runCatching { repository.getIdentityInfo().npub }.getOrNull().orEmpty()
+            // Requests: left out of every list above; listed on their own.
+            val pending = repository.chatRequests()
+            val requestChats = if (pending.isEmpty()) emptyList() else {
+                val byId = repository.listChats(includeRequests = true).associateBy { it.id }
+                pending.mapNotNull { byId[it.chatId] }
+            }
+            // A channel waiting in Requests is still shown as a channel.
+            channelIds = channelIds + requestChats.filter { it.chatType == "group" && repository.channelCfg(it.id).on }.map { it.id }
+            val peerByChat = resolvePeerProfiles(directChats + requestChats.filter { it.chatType != "group" }, ownNpub)
+            // Every chat is listed: a second chat with the same person is never
+            // hidden behind the first (mutual-scan duplicates are resolved in the core).
+            // G-11: a blocked 1:1 peer must show NOTHING in the list — blank the
+            // preview + zero the unread badge (groups are never affected).
+            val blockedChatIds = peerByChat.filter { (_, p) ->
+                p.npub.isNotBlank() && repository.isUserBlocked(p.npub)
+            }.keys
+            val timerMark = com.alphamessenger.ui.chat.TIMER_MARK
+            val directChatsClean = directChats.map { c ->
+                when {
+                    c.id in blockedChatIds ->
+                        c.copy(lastMessagePreview = "", lastMessageKind = "", unreadCount = 0u, unreadOverride = false)
+                    // Timer-control message → show a friendly preview, not the raw marker.
+                    c.lastMessagePreview.startsWith(com.alphamessenger.ui.chat.SECRET_MARK) ->
+                        c.copy(lastMessagePreview = strings.get(R.string.secret_invite_in), lastMessageKind = "")
+                    c.lastMessagePreview.startsWith(timerMark) ->
+                        c.copy(lastMessagePreview = strings.get(R.string.preview_disappearing_updated), lastMessageKind = "")
+                    c.lastMessagePreview.startsWith(com.alphamessenger.ui.chat.STORY_MARK) ->
+                        c.copy(lastMessagePreview = strings.get(R.string.stories_preview_reply,
+                            com.alphamessenger.ui.chat.parseStoryReply(c.lastMessagePreview)?.second.orEmpty()), lastMessageKind = "")
+                    else -> c
                 }
-                // A channel waiting in Requests is still shown as a channel.
-                channelIds = channelIds + requestChats.filter { it.chatType == "group" && repository.channelCfg(it.id).on }.map { it.id }
-                val peerByChat = resolvePeerProfiles(directChats + requestChats.filter { it.chatType != "group" }, ownNpub)
-                // Every chat is listed: a second chat with the same person is never
-                // hidden behind the first (mutual-scan duplicates are resolved in the core).
-                // G-11: a blocked 1:1 peer must show NOTHING in the list — blank the
-                // preview + zero the unread badge (groups are never affected).
-                val blockedChatIds = peerByChat.filter { (_, p) ->
-                    p.npub.isNotBlank() && repository.isUserBlocked(p.npub)
-                }.keys
-                val timerMark = com.alphamessenger.ui.chat.TIMER_MARK
-                val directChatsClean = directChats.map { c ->
-                    when {
-                        c.id in blockedChatIds ->
-                            c.copy(lastMessagePreview = "", lastMessageKind = "", unreadCount = 0u, unreadOverride = false)
-                        // Timer-control message → show a friendly preview, not the raw marker.
-                        c.lastMessagePreview.startsWith(com.alphamessenger.ui.chat.SECRET_MARK) ->
-                            c.copy(lastMessagePreview = strings.get(R.string.secret_invite_in), lastMessageKind = "")
-                        c.lastMessagePreview.startsWith(timerMark) ->
-                            c.copy(lastMessagePreview = strings.get(R.string.preview_disappearing_updated), lastMessageKind = "")
-                        c.lastMessagePreview.startsWith(com.alphamessenger.ui.chat.STORY_MARK) ->
-                            c.copy(lastMessagePreview = strings.get(R.string.stories_preview_reply,
-                                com.alphamessenger.ui.chat.parseStoryReply(c.lastMessagePreview)?.second.orEmpty()), lastMessageKind = "")
-                        else -> c
-                    }
+            }
+            // Banned: nothing of the chat is shown, only that we are banned.
+            val bannedText = strings.get(R.string.ban_list_line)
+            val groupsShown = groupChats.map { c ->
+                val gone = repository.chatBan(c.id)
+                if (gone == null) {
+                    // A group event (left, banned): worded in this phone's language.
+                    val at = c.lastMessagePreview.indexOf(com.alphamessenger.ui.chat.NOTICE_MARK)
+                    val worded = if (at < 0) null else com.alphamessenger.ui.chat.noticeText(c.lastMessagePreview.substring(at), strings)
+                    if (worded == null) c else c.copy(lastMessagePreview = worded, lastMessageKind = "")
+                } else {
+                    com.alphamessenger.ui.chat.ConversationSnapshotCache.clear(c.id)
+                    val line = if (!gone.disbanded) bannedText
+                        else strings.get(if (c.id in channelIds) R.string.disband_title_channel else R.string.disband_title_group)
+                    c.copy(lastMessagePreview = line, lastMessageKind = "", avatarPath = "", unreadCount = 0u, unreadOverride = false)
                 }
-                // Banned: nothing of the chat is shown, only that we are banned.
-                val bannedText = strings.get(R.string.ban_list_line)
-                val groupsShown = groupChats.map { c ->
-                    val gone = repository.chatBan(c.id)
-                    if (gone == null) {
-                        // A group event (left, banned): worded in this phone's language.
-                        val at = c.lastMessagePreview.indexOf(com.alphamessenger.ui.chat.NOTICE_MARK)
-                        val worded = if (at < 0) null else com.alphamessenger.ui.chat.noticeText(c.lastMessagePreview.substring(at), strings)
-                        if (worded == null) c else c.copy(lastMessagePreview = worded, lastMessageKind = "")
-                    } else {
-                        com.alphamessenger.ui.chat.ConversationSnapshotCache.clear(c.id)
-                        val line = if (!gone.disbanded) bannedText
-                            else strings.get(if (c.id in channelIds) R.string.disband_title_channel else R.string.disband_title_group)
-                        c.copy(lastMessagePreview = line, lastMessageKind = "", avatarPath = "", unreadCount = 0u, unreadOverride = false)
-                    }
-                }
-                val drafts = runCatching { repository.allDrafts() }.getOrDefault(emptyMap())
-                // Reverse-key peer hex per direct chat for the presence dot.
-                val peerHexByChat = HashMap<String, String>(directChatsClean.size)
-                for (c in directChatsClean) {
-                    if (c.id == "saved_messages_local") continue
-                    // Peer's raw Nostr pubkey hex — the SAME key presence is
-                    // authored under (NOT the MLS sender_id from resolvePeerSenderId).
-                    val hex = runCatching { repository.peerHexForChat(c.id) }
-                        .getOrNull()?.takeIf { it.isNotBlank() } ?: continue
-                    peerHexByChat[c.id] = hex
-                }
-                _uiState.update {
-                    it.copy(
-                        chats = directChatsClean,
-                        groups = groupsShown,
-                        channelIds = channelIds,
-                        isLoading = false,
-                        chatsLoaded = true,
-                        peerByChat = peerByChat,
-                        peerHexByChat = peerHexByChat,
-                        blockedChatIds = blockedChatIds,
-                        draftByChat = drafts,
-                        requests = requestChats,
-                        requestFrom = pending.associate { it.chatId to it.from },
-                        contactChats = repository.contacts(),
-                    )
-                }
-                // Peer-hex map just changed → refresh presence immediately so
-                // dots don't wait for the next timer tick.
-                refreshPresence()
-            } catch (e: MessengerException) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        chatsLoaded = true,
-                        error = strings.get(R.string.chats_load_error, e.message ?: "")
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        chatsLoaded = true,
-                        error = strings.get(R.string.error_with_reason, e.message ?: "")
-                    )
-                }
+            }
+            val drafts = runCatching { repository.allDrafts() }.getOrDefault(emptyMap())
+            // Reverse-key peer hex per direct chat for the presence dot.
+            val peerHexByChat = HashMap<String, String>(directChatsClean.size)
+            for (c in directChatsClean) {
+                if (c.id == "saved_messages_local") continue
+                // Peer's raw Nostr pubkey hex — the SAME key presence is
+                // authored under (NOT the MLS sender_id from resolvePeerSenderId).
+                val hex = runCatching { repository.peerHexForChat(c.id) }
+                    .getOrNull()?.takeIf { it.isNotBlank() } ?: continue
+                peerHexByChat[c.id] = hex
+            }
+            _uiState.update {
+                it.copy(
+                    chats = directChatsClean,
+                    groups = groupsShown,
+                    channelIds = channelIds,
+                    isLoading = false,
+                    chatsLoaded = true,
+                    peerByChat = peerByChat,
+                    peerHexByChat = peerHexByChat,
+                    blockedChatIds = blockedChatIds,
+                    draftByChat = drafts,
+                    requests = requestChats,
+                    requestFrom = pending.associate { it.chatId to it.from },
+                    contactChats = repository.contacts(),
+                )
+            }
+            // Peer-hex map just changed → refresh presence immediately so
+            // dots don't wait for the next timer tick.
+            refreshPresence()
+        } catch (e: MessengerException) {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    chatsLoaded = true,
+                    error = strings.get(R.string.chats_load_error, e.message ?: "")
+                )
+            }
+        } catch (e: Exception) {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    chatsLoaded = true,
+                    error = strings.get(R.string.error_with_reason, e.message ?: "")
+                )
             }
         }
     }
@@ -533,6 +609,7 @@ class ChatListViewModel @Inject constructor(
             val npub = runCatching { repository.getPeerNpubForChat(chat.id) }.getOrNull().orEmpty()
             if (prof != null && (prof.displayName.isNotBlank() || prof.avatarPath.isNotBlank() || npub.isNotBlank())) {
                 out[chat.id] = ChatPeerSnapshot(prof.displayName, prof.avatarPath, npub, prof.avatarHash)
+                com.alphamessenger.ui.contacts.ContactInfoCache.putHeader(chat.id, prof.displayName, prof.avatarPath)
             } else if (npub.isNotBlank()) {
                 out[chat.id] = ChatPeerSnapshot("", "", npub)
             }
@@ -1052,6 +1129,9 @@ class ChatListViewModel @Inject constructor(
 
 /** A sync state shorter than this never reaches the header. */
 private const val STATUS_SHOW_AFTER_MS = 700L
+
+/** The longest a tapped chat waits for its first page before it opens anyway. */
+private const val OPEN_WAIT_MS = 200L
 
 /** A message found by the search, ready for its row. */
 data class FoundMessage(

@@ -50,15 +50,22 @@ import com.alphamessenger.ui.theme.customWallpaperBackground
 
 /** One colour of the background being made, as hue / saturation / brightness. */
 internal class Hsv(h: Float, s: Float, v: Float) {
-    var h by mutableFloatStateOf(h)
-    var s by mutableFloatStateOf(s)
-    var v by mutableFloatStateOf(v)
-    val color: Color get() = Color(android.graphics.Color.HSVToColor(floatArrayOf(h, s, v)))
+    private var hue by mutableFloatStateOf(h)
+    private var sat by mutableFloatStateOf(s)
+    private var value by mutableFloatStateOf(v)
+    // A picked or typed colour is kept exactly (HSV round trips can drift by one step).
+    private var exact by mutableStateOf<Color?>(null)
+
+    var h: Float get() = hue; set(x) { hue = x; exact = null }
+    var s: Float get() = sat; set(x) { sat = x; exact = null }
+    var v: Float get() = value; set(x) { value = x; exact = null }
+    val color: Color get() = exact ?: Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value)))
 
     fun set(c: Color) {
         val out = FloatArray(3)
         android.graphics.Color.colorToHSV(c.toArgb(), out)
-        h = out[0]; s = out[1]; v = out[2]
+        hue = out[0]; sat = out[1]; value = out[2]
+        exact = c
     }
 
     companion object {
@@ -194,8 +201,10 @@ fun CustomWallpaperScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            // Any colour at all: hue, saturation, brightness.
+            Spacer(Modifier.height(4.dp))
+            // Any colour by its code, then by hue, saturation and brightness.
+            HexColorField(current.color, onColor = { current.set(it) })
+            Spacer(Modifier.height(4.dp))
             SliderLabel(stringResource(R.string.wp_hue))
             SliderBar(
                 brush = Brush.horizontalGradient((0..6).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it * 60f, 0.85f, 1f))) }),

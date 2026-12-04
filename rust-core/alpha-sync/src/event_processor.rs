@@ -754,6 +754,14 @@ impl EventProcessor {
         if !stable_id.is_empty() && MessageRepo::get(&self.db.connection(), &stable_id).ok().flatten().is_some() {
             return Ok(ProcessedEvent::DuplicateReceived { chat_id: chat_id.to_string() });
         }
+        // Many deletes at once: each goes the single-delete way, rights and holding included.
+        if matches!(alpha_msg, AlphaMessage::DeleteMany { .. }) {
+            for one in alpha_msg.expand_deletes() {
+                let Ok(bytes) = alpha_messages::serialize(&one) else { continue };
+                let _ = self.process_application_message(chat_id, &bytes, sender_id, event_ts);
+            }
+            return Ok(ProcessedEvent::NewMessage { chat_id: chat_id.to_string(), message: alpha_msg, own_device });
+        }
         // Relays hand stored events back newest first: a delete or an edit can come
         // before its message. It is held, and applied when the message arrives.
         if let Some((kind, target)) = names_message(&alpha_msg) {
@@ -1839,6 +1847,7 @@ impl EventProcessor {
             | AlphaMessage::ResendRequest { .. }
             | AlphaMessage::PollVote { .. }
             | AlphaMessage::PollClose { .. }
+            | AlphaMessage::DeleteMany { .. }
             | AlphaMessage::WhisperBurned { .. } => {
                 // Profile / group-metadata / role / mute control messages AND
                 // delivery-layer control messages (DeliveryAck / ResendRequest)

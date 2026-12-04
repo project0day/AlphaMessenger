@@ -36,16 +36,12 @@ class CallbackBridge @Inject constructor() : AlphaMessengerCallback {
 
     // ──────────────────────────── Flows ────────────────────────────
 
-    private val _messageReceived = MutableSharedFlow<MessageInfo>(extraBufferCapacity = 64)
+    private val _messageReceived = MutableSharedFlow<MessageInfo>(extraBufferCapacity = 1024)
     val messageReceived: SharedFlow<MessageInfo> = _messageReceived.asSharedFlow()
 
-    private val _incomingMedia = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64)
+    private val _incomingMedia = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 256)
     /** (chat id, message JSON) of every media message as it arrives. */
     val incomingMedia: SharedFlow<Pair<String, String>> = _incomingMedia.asSharedFlow()
-
-    // TEMP (BLOCK K verify) — batch counters for the EVENTS_BATCH log.
-    private val _kBatches = java.util.concurrent.atomic.AtomicInteger(0)
-    private val _kEvents = java.util.concurrent.atomic.AtomicLong(0)
 
     private val _deliveryUpdate = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64)
     val deliveryUpdate: SharedFlow<Pair<String, String>> = _deliveryUpdate.asSharedFlow()
@@ -104,7 +100,9 @@ class CallbackBridge @Inject constructor() : AlphaMessengerCallback {
      * @param chatId   The chat the message belongs to.
      * @param messageJson  JSON-serialised [MessageInfo] from the Rust core.
      */
-    override fun `onMessageReceived`(chatId: kotlin.String, messageJson: kotlin.String) {
+    override fun `onMessageReceived`(chatId: kotlin.String, messageJson: kotlin.String) = deliverMessage(chatId, messageJson)
+
+    private fun deliverMessage(chatId: String, messageJson: String) {
         // Rust serialises the inner AlphaMessage enum, NOT the FFI MessageInfo
         // dictionary — the two share no field names so Gson would return a
         // MessageInfo with every field empty (and `chatId == ""`). That made
@@ -121,7 +119,7 @@ class CallbackBridge @Inject constructor() : AlphaMessengerCallback {
             when (org.json.JSONObject(messageJson).optString("type")) {
                 "edit" -> MessageType.EDIT
                 "reaction" -> MessageType.REACTION
-                "delete" -> MessageType.DELETE
+                "delete", "delete_many" -> MessageType.DELETE
                 "read_signal" -> MessageType.READ_SIGNAL
                 "media" -> MessageType.MEDIA
                 "reply" -> MessageType.REPLY
@@ -272,14 +270,6 @@ class CallbackBridge @Inject constructor() : AlphaMessengerCallback {
      * (TransferEngine, ChatViewModel) is unchanged.
      */
     override fun `onEventsBatch`(events: List<CoreEvent>) {
-        // TEMP (BLOCK K verify): prove the flood is coalesced. Each line = ONE
-        // FFI crossing carrying `size` events, ~40/s max instead of ~300 raw
-        // on_media_progress calls. Remove after we confirm on device.
-        run {
-            val n = _kBatches.incrementAndGet()
-            val ev = _kEvents.addAndGet(events.size.toLong())
-            android.util.Log.e("EVENTS_BATCH", "size=${events.size} batches=$n totalEvents=$ev")
-        }
         for (e in events) {
             when (e) {
                 is CoreEvent.MediaProgress ->
@@ -288,6 +278,7 @@ class CallbackBridge @Inject constructor() : AlphaMessengerCallback {
                     _chatState.tryEmit(ChatStateSignal(e.chatId, e.senderId, e.state))
                 is CoreEvent.DeliveryUpdate ->
                     _deliveryUpdate.tryEmit(e.messageId to e.status)
+                is CoreEvent.MessageReceived -> deliverMessage(e.chatId, e.messageJson)
             }
         }
     }

@@ -1,0 +1,31 @@
+# Advisories reviewed and found not to reach the app. Each entry says why;
+# re-check it whenever the dependency or our use of it changes.
+[advisories]
+ignore = [
+    # crypto-bigint timing (via p256/p384/k256): those curves are compiled into
+    # openmls/hpke-rs but never used; our only ciphersuite is
+    # MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519. The fix needs elliptic-curve 0.14.
+    "RUSTSEC-2026-0387",
+    # curve25519-dalek: the bug is in the AVX-512 backend, x86_64 only; the app is arm64.
+    "RUSTSEC-2026-0620",
+    # libcrux-sha3 / libcrux-secrets (via hpke-rs 0.6 in openmls): used only by the
+    # SHA-3 based post-quantum KEMs, which our ciphersuite never selects. The fix
+    # needs hpke-rs 0.8, i.e. an openmls upgrade.
+    "RUSTSEC-2026-0207",
+    "RUSTSEC-2026-0208",
+    "RUSTSEC-2026-0212",
+    # libcrux-aesgcm / -chacha20poly1305 / -kem and quinn-udp: in the lock file for
+    # optional features, not compiled for the Android target.
+    "RUSTSEC-2026-0209",
+    "RUSTSEC-2026-0211",
+    "RUSTSEC-2026-0124",
+    "RUSTSEC-2026-0330",
+    "RUSTSEC-2026-0331",
+    "RUSTSEC-2026-0538",
+    # SQLite CVE-2026-119375: needs a crafted database file opened with a crafted
+    # -wal. The core opens only its own encrypted database; a backup is restored by
+    # executing SQL, never by opening a foreign database file. The SQLCipher build
+    # stays affected even in the patched libsqlite3-sys, so an upgrade would not help.
+    "RUSTSEC-2026-0459",
+]
+informational_warnings = ["unmaintained"]

@@ -29,12 +29,35 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(25);
 /// (e.g. 50 concurrent uploads) never waits on the timer.
 const MAX_BATCH: usize = 64;
 
-/// Coalesced pending events + the instant the current (non-empty) batch began
-/// accumulating (for latency metrics).
+/// Pending events in arrival order (a keyed event replaces its earlier one in
+/// place) + the instant the current (non-empty) batch began accumulating.
 #[derive(Default)]
 struct Pending {
-    map: HashMap<EventKey, CoreEvent>,
+    events: Vec<CoreEvent>,
+    slot: HashMap<EventKey, usize>,
     oldest: Option<Instant>,
+}
+
+impl Pending {
+    /// True when an earlier pending event was replaced.
+    fn put(&mut self, event: CoreEvent) -> bool {
+        match event.coalesce_key() {
+            Some(key) => match self.slot.get(&key) {
+                Some(&i) => { self.events[i] = event; true }
+                None => {
+                    self.slot.insert(key, self.events.len());
+                    self.events.push(event);
+                    false
+                }
+            },
+            None => { self.events.push(event); false }
+        }
+    }
+
+    fn take(&mut self) -> Vec<CoreEvent> {
+        self.slot.clear();
+        std::mem::take(&mut self.events)
+    }
 }
 
 pub struct UnifiedEventDispatcher {
@@ -80,14 +103,14 @@ impl UnifiedEventDispatcher {
 
         let over_capacity = {
             let mut p = self.pending.lock().expect("event pending lock poisoned");
-            if p.map.is_empty() {
+            if p.events.is_empty() {
                 p.oldest = Some(Instant::now());
             }
-            if p.map.insert(event.coalesce_key(), event).is_some() {
+            if p.put(event) {
                 // An older pending event for this key was dropped (deduplicated).
                 self.metrics.on_coalesced();
             }
-            p.map.len() >= MAX_BATCH
+            p.events.len() >= MAX_BATCH
         };
 
         if flush_now {
@@ -97,13 +120,13 @@ impl UnifiedEventDispatcher {
         }
     }
 
-    /// Drain the pending map and deliver it as ONE batch. No-op when empty, so an
+    /// Drain the pending events and deliver it as ONE batch. No-op when empty, so an
     /// idle app produces zero callbacks (preserves idle-quiescence). The pending
     /// lock is released BEFORE the JNI call — never held across the boundary.
     pub fn flush(&self, reason: FlushReason) {
         let (events, latency_ns) = {
             let mut p = self.pending.lock().expect("event pending lock poisoned");
-            if p.map.is_empty() {
+            if p.events.is_empty() {
                 return;
             }
             let latency_ns = p
@@ -111,7 +134,7 @@ impl UnifiedEventDispatcher {
                 .take()
                 .map(|t| t.elapsed().as_nanos() as u64)
                 .unwrap_or(0);
-            let events: Vec<CoreEvent> = p.map.drain().map(|(_, v)| v).collect();
+            let events = p.take();
             (events, latency_ns)
         };
 
@@ -142,6 +165,7 @@ mod tests {
         batches: AtomicU64,
         events: AtomicU64,
         last_batch_len: AtomicU64,
+        messages: Mutex<Vec<String>>,
     }
     impl AlphaMessengerCallback for BatchCounter {
         fn on_message_received(&self, _c: String, _m: String) {}
@@ -164,6 +188,11 @@ mod tests {
             self.batches.fetch_add(1, Ordering::SeqCst);
             self.events.fetch_add(events.len() as u64, Ordering::SeqCst);
             self.last_batch_len.store(events.len() as u64, Ordering::SeqCst);
+            for e in &events {
+                if let CoreEvent::MessageReceived { message_json, .. } = e {
+                    self.messages.lock().unwrap().push(message_json.clone());
+                }
+            }
         }
     }
 
@@ -213,6 +242,18 @@ mod tests {
         ued.emit(CoreEvent::ChatState { chat_id: "c".into(), sender_id: "s".into(), state: "typing".into() });
         ued.flush(FlushReason::Manual);
         assert_eq!(unsafe { &*ptr }.last_batch_len.load(Ordering::SeqCst), 3, "3 distinct keys in one batch");
+    }
+
+    #[test]
+    fn messages_are_never_merged_and_keep_their_order() {
+        let (ued, ptr) = setup();
+        for i in 0..5 {
+            ued.emit(CoreEvent::MessageReceived { chat_id: "c".into(), message_json: format!("m{i}") });
+            ued.emit(CoreEvent::MediaProgress { op_id: "x".into(), downloaded: i, total: 9, terminal: false });
+        }
+        ued.flush(FlushReason::Manual);
+        assert_eq!(unsafe { &*ptr }.last_batch_len.load(Ordering::SeqCst), 6, "5 messages + 1 merged progress");
+        assert_eq!(*unsafe { &*ptr }.messages.lock().unwrap(), vec!["m0", "m1", "m2", "m3", "m4"]);
     }
 
     #[test]

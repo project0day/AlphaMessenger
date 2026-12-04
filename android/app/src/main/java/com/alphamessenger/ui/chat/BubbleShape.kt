@@ -84,6 +84,16 @@ class BubbleShape(
         }
         return Outline.Generic(path)
     }
+
+    /**
+     * Heights (px) of the top and bottom bands that hold every curve of the outline
+     * (corners and tail); between them both sides run straight.
+     */
+    internal fun capHeights(size: Size, density: Density): Pair<Float, Float> = with(density) {
+        val r = cornerR.toPx().coerceAtMost(size.height / 2f)
+        val th = if (showTail) tailH.toPx().coerceAtMost(size.height / 2f) else 0f
+        maxOf(r, th) to r
+    }
 }
 
 private fun Path.roundedRect(w: Float, h: Float, r: Float) {

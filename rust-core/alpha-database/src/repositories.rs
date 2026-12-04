@@ -800,6 +800,62 @@ impl MessageRepo {
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
+    /// My own live messages in a chat (no reactions, edits or deletes), oldest first.
+    pub fn own_live_ids(conn: &Connection, chat_id: &str) -> Result<Vec<String>> {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM messages
+             WHERE chat_id = ?1 AND sender_id = 'self' AND is_deleted = 0
+               AND msg_type NOT IN ('reaction', 'edit', 'delete')
+             ORDER BY created_at",
+        )?;
+        let rows = stmt.query_map(params![chat_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// My reactions in a chat by emoji, with how many live messages carry each,
+    /// most used first: Saved Messages' tags over the whole history.
+    pub fn my_reaction_counts(conn: &Connection, chat_id: &str) -> Result<Vec<(String, i64)>> {
+        let mut stmt = conn.prepare(
+            "SELECT r.content, COUNT(DISTINCT r.reply_to) FROM messages r
+             JOIN messages t ON t.id = r.reply_to AND t.chat_id = r.chat_id AND t.is_deleted = 0
+             WHERE r.chat_id = ?1 AND r.msg_type = 'reaction' AND r.sender_id = 'self' AND r.content IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM messages d WHERE d.chat_id = ?1 AND d.msg_type = 'delete' AND d.reply_to = r.reply_to)
+             GROUP BY r.content ORDER BY 2 DESC",
+        )?;
+        let rows = stmt.query_map(params![chat_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// The messages carrying my `emoji`, newest first, a page of `limit` from `offset`,
+    /// followed by every reaction, edit and delete row aimed at them (the UI folds those in).
+    pub fn with_my_reaction(conn: &Connection, chat_id: &str, emoji: &str, limit: u32, offset: u32) -> Result<Vec<Message>> {
+        let sql = format!(
+            "SELECT {} FROM messages
+             WHERE chat_id = ?1 AND is_deleted = 0 AND msg_type NOT IN ('reaction', 'edit', 'delete')
+               AND EXISTS (SELECT 1 FROM messages r WHERE r.chat_id = ?1 AND r.msg_type = 'reaction'
+                           AND r.sender_id = 'self' AND r.content = ?2 AND r.reply_to = messages.id)
+               AND NOT EXISTS (SELECT 1 FROM messages d WHERE d.chat_id = ?1 AND d.msg_type = 'delete' AND d.reply_to = messages.id)
+             ORDER BY created_at DESC LIMIT ?3 OFFSET ?4",
+            MESSAGE_COLUMNS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let base: Vec<Message> = stmt.query_map(params![chat_id, emoji, limit, offset], |row| read_message_row(row))?
+            .collect::<rusqlite::Result<_>>()?;
+        let aux_sql = format!(
+            "SELECT {} FROM messages WHERE chat_id = ?1 AND reply_to = ?2 AND msg_type IN ('reaction', 'edit', 'delete')",
+            MESSAGE_COLUMNS
+        );
+        let mut aux = conn.prepare(&aux_sql)?;
+        let mut out = Vec::with_capacity(base.len() * 2);
+        for m in &base {
+            let rows = aux.query_map(params![chat_id, m.id], |row| read_message_row(row))?;
+            for r in rows { out.push(r?); }
+        }
+        let mut all = base;
+        all.extend(out);
+        Ok(all)
+    }
+
     /// The messages with these ids, in that order (missing ones left out).
     pub fn by_ids(conn: &Connection, ids: &[String]) -> Result<Vec<Message>> {
         let sql = format!("SELECT {} FROM messages WHERE id = ?1", MESSAGE_COLUMNS);

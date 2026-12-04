@@ -135,6 +135,8 @@ fun ChatListScreen(
     onSettingsClick: () -> Unit,
     onProfileScreenClick: () -> Unit = onSettingsClick,
     onContactInfo: (String) -> Unit = {},
+    /** A group's info page with the contact picker open. */
+    onInviteMembers: (String) -> Unit = onContactInfo,
     /** Stories: open a contact's ("mine" for ours) / make a new one. */
     onOpenStory: (String) -> Unit = {},
     onCreateStory: () -> Unit = {},
@@ -915,15 +917,25 @@ fun ChatListScreen(
         if (chat.chatType == "group") {
             // The same profile sheet as a chat's, in its group form.
             val members by androidx.compose.runtime.produceState(0, chat.id) { value = viewModel.memberCount(chat.id) }
+            var sheet by remember(chat.id) { mutableStateOf<com.alphamessenger.ui.chat.GroupSheetInfo?>(null) }
+            LaunchedEffect(chat.id) { sheet = viewModel.groupSheet(chat.id) }
             ProfileScreen(
+                group = com.alphamessenger.ui.chat.GroupSheetModel(
+                    info = sheet,
+                    onToggleMute = {
+                        sheet?.let { s -> viewModel.setGroupMuted(chat.id, !s.muted); sheet = s.copy(muted = !s.muted) }
+                    },
+                    onInvite = { onInviteMembers(chat.id) },
+                    onLeave = { viewModel.leaveGroup(chat.id, sheet?.channel == true) },
+                ),
                 displayName = chat.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.fallback_contact_name),
                 avatarPath = chat.avatarPath,
                 npub = "",
                 avatarSeed = chat.id,
                 colors = colors,
                 groupSubtitle = androidx.compose.ui.res.pluralStringResource(R.plurals.chat_members, members, members),
-                onMessage = { val id = chat.id; avatarPreview = null; onChatClick(id) },
-                onInfo = { val id = chat.id; avatarPreview = null; onContactInfo(id) },
+                onMessage = { onChatClick(chat.id) },
+                onInfo = { onContactInfo(chat.id) },
                 onDismiss = { avatarPreview = null },
             )
         } else {
@@ -955,6 +967,11 @@ fun ChatListScreen(
                 if (chat.chatType != "group") value = viewModel.peerCallRights(chat.id)
             }
             val isSavedChat = chat.id == "saved_messages_local"
+            val presence = uiState.statusByChat[chat.id] ?: "offline"
+            // Re-read whenever the presence changes, so going offline shows the fresh time.
+            val lastSeen by androidx.compose.runtime.produceState(0L, chat.id, presence) {
+                value = viewModel.peerLastSeen(chat.id)
+            }
             val secret = snap?.secret == true
             val bot = com.alphamessenger.assistant.isAssistantChat(chat.id)
             ProfileScreen(
@@ -971,29 +988,27 @@ fun ChatListScreen(
                 bannerPath = peerCover,
                 videoPath = peerVideo,
                 mediaVersion = peerTick,
-                status = com.alphamessenger.ui.chat.profileStatusOf(
-                    uiState.statusByChat[chat.id] ?: "offline"
-                ),
-                statusText = uiState.customStatusByChat[chat.id].orEmpty(),
+                status = com.alphamessenger.ui.chat.profileStatusOf(presence),
+                // The same line as the chat header: online / own status, or "last seen …".
+                statusText = if (bot) uiState.customStatusByChat[chat.id].orEmpty()
+                    else com.alphamessenger.ui.chat.presenceSubtitle(presence, uiState.customStatusByChat[chat.id].orEmpty(), lastSeen),
                 statusColor = uiState.statusColorByChat[chat.id]?.takeIf { it != 0 },
                 subtitle = if (secret) stringResource(R.string.secret_tor_on) else null,
                 bio = if (isSavedChat) "" else peerBio,
                 isSelf = false,
                 secret = secret,
-                onMessage = { val id = chat.id; avatarPreview = null; onChatClick(id) },
+                onMessage = { onChatClick(chat.id) },
                 onVoiceCall = if (secret || !callRights.first || com.alphamessenger.assistant.isAssistantChat(chat.id)) null else ({
-                    avatarPreview = null
                     if (chat.chatType != "group") {
                         com.alphamessenger.calls.CallLauncher.start(ctx, chat.id, com.alphamessenger.calls.CallType.AUDIO)
                     }
                 }),
                 onVideoCall = if (secret || !callRights.second || com.alphamessenger.assistant.isAssistantChat(chat.id)) null else ({
-                    avatarPreview = null
                     if (chat.chatType != "group") {
                         com.alphamessenger.calls.CallLauncher.start(ctx, chat.id, com.alphamessenger.calls.CallType.VIDEO)
                     }
                 }),
-                onInfo = { val id = chat.id; avatarPreview = null; onContactInfo(id) },
+                onInfo = { onContactInfo(chat.id) },
                 onDeleteChat = { avatarPreview = null; viewModel.deleteChat(chat) },
                 onDeleteChatForBoth = if (bot) null else ({ avatarPreview = null; viewModel.deleteChat(chat, forBoth = true) }),
                 onBlock = {

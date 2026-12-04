@@ -207,6 +207,7 @@ import com.alphamessenger.ui.theme.themeBackground
 import com.alphamessenger.ui.theme.AlphaTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import androidx.lifecycle.coroutineScope
 
 /**
  * ChatScreen — classic conversation view.
@@ -484,6 +485,7 @@ fun ChatScreen(
         return
     }
     val chatCtx = androidx.compose.ui.platform.LocalContext.current
+    val overlays = remember { ChatOverlays().apply { chatSearchQuery = searchQuery } }
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     // GIFs start only when the list stands still (see GifPlayback).
@@ -527,20 +529,20 @@ fun ChatScreen(
         onDispose { ch.removeFrameCallback(cb); h.removeCallbacks(endFrame) }
     }
     // In-chat search (top-bar menu → "Search"). null = inactive.
-    var chatSearchQuery by remember { mutableStateOf(searchQuery) }
+    var chatSearchQuery by overlays::chatSearchQuery
     // The core's matches in this chat (newest first) and which one is shown.
     var searchHits by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchFound by remember { mutableStateOf<List<ChatViewModel.InChatHit>>(emptyList()) }
     var searchListOpen by remember { mutableStateOf(false) }
     var searchPos by remember { mutableStateOf(0) }
     var searchLoaded by remember { mutableStateOf(false) }
-    var pickSearchDate by remember { mutableStateOf(false) }
+    var pickSearchDate by overlays::pickSearchDate
     // Disappearing-messages timer picker (three-dots → "Disappearing messages").
-    var showTimerDialog by remember { mutableStateOf(false) }
+    var showTimerDialog by overlays::showTimerDialog
     // Secret Note composer (attach → "Secret").
     var showSecretNoteDialog by remember { mutableStateOf(false) }
     /** The incoming whisper being read (message id). */
-    var whisperOpen by remember { mutableStateOf<String?>(null) }
+    var whisperOpen by overlays::whisperOpen
     // --- The single attachment draft set ---
     // Gallery, camera, files, audio, video and Share all put items HERE and
     // only here. Owner is the chat-scoped ViewModel: the set survives rotation
@@ -588,8 +590,8 @@ fun ChatScreen(
     }
     // --- Location sharing ---
     // pendingLocation != null → show the confirmation sheet (mini-map + Send).
-    var pendingLocation by remember { mutableStateOf<LocationData?>(null) }
-    var showLocationOffDialog by remember { mutableStateOf(false) }
+    var pendingLocation by overlays::pendingLocation
+    var showLocationOffDialog by overlays::showLocationOffDialog
     // Map picker (choose any point to send).
     var showLocationPicker by remember { mutableStateOf(false) }
     var pickerStartLat by remember { mutableStateOf(20.0) }
@@ -640,8 +642,8 @@ fun ChatScreen(
     }
     // Scheduled view: the media of a waiting message is being replaced —
     // (old id, send time). The new set goes through the normal review screen.
-    var replaceHeld by remember { mutableStateOf<Pair<String, Long>?>(null) }
-    var replaceChooserMsg by remember { mutableStateOf<MessageUi?>(null) }
+    var replaceHeld by overlays::replaceHeld
+    var replaceChooserMsg by overlays::replaceChooserMsg
     val replaceVisualPicker = rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(MAX_MEDIA_SELECTION)
     ) { uris ->
@@ -783,14 +785,14 @@ fun ChatScreen(
     }
 
     var showAddMemberSheet by remember { mutableStateOf(false) }
-    var avatarPreview by remember { mutableStateOf<MessageUi?>(null) }
+    var avatarPreview by overlays::avatarPreview
     // A post or reply from the channel itself: it has no person to open.
-    var channelVoice by remember { mutableStateOf<MessageUi?>(null) }
+    var channelVoice by overlays::channelVoice
  // --- Inline gallery picker ---
     // Selection + caption are hoisted here so the caption bar can live in the
     // main window (lifts with the keyboard reliably). Two positions via weights.
     var pickerCaption by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue()) }
-    var pickerDiscard by remember { mutableStateOf(false) }
+    var pickerDiscard by overlays::pickerDiscard
     val pickerCaptionFocus = remember { FocusRequester() }
     LaunchedEffect(state.showAttachPanel) {
         if (!state.showAttachPanel) {
@@ -893,35 +895,18 @@ fun ChatScreen(
     // --- Message actions (Batch A) ---
     // Single-tap → action sheet (reactions + actions). Long-press →
     // selection mode (multi-select + bulk forward/delete).
-    var actionSheetMsg by remember { mutableStateOf<MessageUi?>(null) }
+    var actionSheetMsg by overlays::actionSheetMsg
     // Where the message with the menu open is right now. The bounds maps below are
     // not observed: a new message moving the list would leave the menu behind.
-    var menuSpot by remember { mutableStateOf<Pair<String, BubbleSpot>?>(null) }
-    var menuRow by remember { mutableStateOf<Pair<String, androidx.compose.ui.geometry.Rect>?>(null) }
+    var menuSpot by overlays::menuSpot
+    var menuRow by overlays::menuRow
     // The menu opens straight on the full emoji set ("+" of the selection's reactions).
-    var actionSheetPicker by remember { mutableStateOf(false) }
+    var actionSheetPicker by overlays::actionSheetPicker
     val selectHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     androidx.compose.runtime.LaunchedEffect(actionSheetMsg == null) { if (actionSheetMsg == null) actionSheetPicker = false }
     // Channel: leaving asks first.
-    var confirmLeaveChannel by remember { mutableStateOf(false) }
-    if (confirmLeaveChannel) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirmLeaveChannel = false },
-            containerColor = colors.bgSecondary,
-            title = { Text(stringResource(R.string.channel_leave_title) + "?", color = colors.textPrimary) },
-            text = { Text(stringResource(R.string.channel_leave_confirm_text), color = colors.textSecondary, fontSize = 14.sp) },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = { confirmLeaveChannel = false; viewModel.leaveChannelAndExit { onBack() } }) {
-                    Text(stringResource(R.string.leave_action), color = colors.danger)
-                }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { confirmLeaveChannel = false }) {
-                    Text(stringResource(R.string.common_cancel), color = colors.textMuted)
-                }
-            },
-        )
-    }
+    var confirmLeaveChannel by overlays::confirmLeaveChannel
+    if (confirmLeaveChannel) LeaveChannelDialog(overlays, viewModel, colors, onBack)
     val chatCtxForSecure = androidx.compose.ui.platform.LocalContext.current
     // A channel subscriber only reads: no reply, edit or delete of posts.
     val readerOnly = state.channel != null && !state.isAdmin
@@ -930,7 +915,7 @@ fun ChatScreen(
     val protectedChannel = (state.channel?.protect == true || state.groupProtect) && !state.isAdmin ||
         state.secretOrigin.isNotEmpty()
     com.alphamessenger.ui.components.SecureWindow(protectedChannel)
-    var reactionsMsg by remember { mutableStateOf<MessageUi?>(null) }
+    var reactionsMsg by overlays::reactionsMsg
     // --- Scheduled messages: ordinary messages, published at their time ---
     // Any send can be scheduled: the action is kept until a time is picked,
     // then it runs with the schedule armed (text, media, album, voice, music,
@@ -938,10 +923,10 @@ fun ChatScreen(
     val heldAll by viewModel.repository.held.collectAsState()
     val heldHere = heldAll[chatId].orEmpty()
     var pendingScheduled by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var rescheduleId by remember { mutableStateOf<String?>(null) }
+    var rescheduleId by overlays::rescheduleId
     // Pinned bar: which pin it shows, and a request to scroll to a message.
     var pinnedIndex by remember { mutableStateOf(0) }
-    var jumpRequest by remember { mutableStateOf<String?>(null) }
+    var jumpRequest by overlays::jumpRequest
     var lastPinJump by remember { mutableStateOf<String?>(null) }
     var scheduledActionsMsg by remember { mutableStateOf<MessageUi?>(null) }
     val scheduleCtx = androidx.compose.ui.platform.LocalContext.current
@@ -972,52 +957,34 @@ fun ChatScreen(
             onDismiss = { rescheduleId = null },
         )
     }
-    var selectionMode by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var editingMsg by remember { mutableStateOf<MessageUi?>(null) }
+    var selectionMode by overlays::selectionMode
+    var selectedIds by overlays::selectedIds
+    var editingMsg by overlays::editingMsg
     // Tap on a link/email/phone in text → link-action bottom sheet.
-    var pendingLinkAction by remember { mutableStateOf<LinkAction?>(null) }
+    var pendingLinkAction by overlays::pendingLinkAction
     // Partial text-selection mode for a specific message (from the action sheet).
     var textSelectMsgId by remember { mutableStateOf<String?>(null) }
     val chatCtxText = androidx.compose.ui.platform.LocalContext.current
     // "Select text": the message text in its own window — select any part, copy.
-    var selectTextOf by remember { mutableStateOf<String?>(null) }
-    var selectTextMsg by remember { mutableStateOf<MessageUi?>(null) }
-    selectTextOf?.let { full ->
-        SelectTextSheet(
-            text = full,
-            canReply = selectTextMsg != null && !readerOnly,
-            colors = colors,
-            onReply = { part ->
-                val msg = selectTextMsg
-                selectTextOf = null; selectTextMsg = null
-                if (msg != null) { viewModel.setReplyTo(msg, part); replyAndTypeKeepQuote(msg, part) }
-            },
-            onCopy = { piece ->
-                val cm = chatCtxText.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("msg", piece))
-                android.widget.Toast.makeText(chatCtxText, chatCtxText.getString(R.string.chat_copied), android.widget.Toast.LENGTH_SHORT).show()
-                selectTextOf = null; selectTextMsg = null
-            },
-            onDismiss = { selectTextOf = null; selectTextMsg = null },
-        )
-    }
+    var selectTextOf by overlays::selectTextOf
+    var selectTextMsg by overlays::selectTextMsg
+    selectTextOf?.let { full -> ChatSelectTextSheet(full, overlays, viewModel, colors, readerOnly, replyAndTypeKeepQuote) }
     // Tell the ViewModel when we're editing so it suppresses the "typing"
     // indicator (the edit reuses the normal input field).
     LaunchedEffect(editingMsg) { viewModel.setEditing(editingMsg != null) }
-    var forwardIds by remember { mutableStateOf<List<String>?>(null) }
+    var forwardIds by overlays::forwardIds
     // Pending delete — non-null shows the "for me / for everyone" dialog.
-    var deleteDialogIds by remember { mutableStateOf<List<String>?>(null) }
+    var deleteDialogIds by overlays::deleteDialogIds
     // Message briefly highlighted after tapping a reply quote (scroll-to).
-    var highlightedId by remember { mutableStateOf<String?>(null) }
+    var highlightedId by overlays::highlightedId
     // Non-null → fullscreen photo viewer open for this decrypted file path.
-    var fullscreenMediaPath by remember { mutableStateOf<String?>(null) }
+    var fullscreenMediaPath by overlays::fullscreenMediaPath
     /** The message whose media was opened: it defines the position in the
      *  gallery strip. */
-    var fullscreenMediaMessageId by remember { mutableStateOf<String?>(null) }
+    var fullscreenMediaMessageId by overlays::fullscreenMediaMessageId
     // "Show in chat" from the viewer menu: the message id to scroll the list
     // to (handled where the laid-out list is available).
-    var mediaScrollToId by remember { mutableStateOf<String?>(null) }
+    var mediaScrollToId by overlays::mediaScrollToId
     LaunchedEffect(highlightedId) {
         if (highlightedId != null) {
             kotlinx.coroutines.delay(2500)
@@ -1050,39 +1017,9 @@ fun ChatScreen(
             onDismiss = { searchListOpen = false },
         )
     }
-    if (pickSearchDate) {
-        val dateCtx = androidx.compose.ui.platform.LocalContext.current
-        val dateScope = rememberCoroutineScope()
-        // The picker speaks UTC midnights; days after today hold nothing yet.
-        val todayUtc = java.time.LocalDate.now().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
-        val dateState = androidx.compose.material3.rememberDatePickerState(
-            initialSelectedDateMillis = todayUtc,
-            selectableDates = object : androidx.compose.material3.SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= todayUtc
-                override fun isSelectableYear(year: Int) = year <= java.time.LocalDate.now().year
-            },
-        )
-        androidx.compose.material3.DatePickerDialog(
-            onDismissRequest = { pickSearchDate = false },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    pickSearchDate = false
-                    val millis = dateState.selectedDateMillis ?: return@TextButton
-                    val day = java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneOffset.UTC).toLocalDate()
-                    dateScope.launch {
-                        val id = viewModel.messageAtDate(day)
-                        if (id != null) jumpRequest = id
-                        else android.widget.Toast.makeText(dateCtx, dateCtx.getString(R.string.chat_search_no_date), android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text(stringResource(R.string.chat_search_go_date), color = colors.accent) }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { pickSearchDate = false }) { Text(stringResource(R.string.common_cancel)) }
-            },
-        ) { androidx.compose.material3.DatePicker(state = dateState) }
-    }
+    if (pickSearchDate) ChatDatePicker(overlays, viewModel, colors)
     // Leave selection mode helper.
-    fun exitSelection() { selectionMode = false; selectedIds = emptySet() }
+    fun exitSelection() = overlays.exitSelection()
     // Back exits selection mode first (before leaving the chat).
     androidx.activity.compose.BackHandler(enabled = selectionMode) { exitSelection() }
     // Back exits the per-message text-selection mode (partial selection).
@@ -1117,14 +1054,7 @@ fun ChatScreen(
     }
  // Pre-send attachment rejection → bottom sheet, reusing the
     // existing limits. Auto-dismisses when a valid file is picked next.
-    state.attachmentRejection?.let { rej ->
-        AttachmentRejectionSheet(
-            rej = rej,
-            colors = colors,
-            onPickAnother = { viewModel.dismissAttachmentRejection(); viewModel.setShowAttachPanel(true) },
-            onDismiss = { viewModel.dismissAttachmentRejection() },
-        )
-    }
+    state.attachmentRejection?.let { rej -> ChatAttachmentRejection(rej, viewModel, colors) }
     // Mark the chat inactive when we leave composition (e.g. opening the info
     // screen) OR when the app is backgrounded, so incoming messages stop being
     // auto-marked-read while we're away. Binding to the real Android lifecycle
@@ -1142,41 +1072,7 @@ fun ChatScreen(
             listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { (it.key as? String)?.takeIf { k -> k != TYPING_ROW_KEY } } to newestStored.value
         }.collect { (key, _) -> if (key != null) viewModel.onSeen(key) }
     }
-    val readLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val notifCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    DisposableEffect(readLifecycleOwner, chatId) {
-        // This observer's own mark: when it is replaced, the new one is in before the
-        // old one leaves, so the old one may only take back its own.
-        val readToken = Any()
-        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
-                    viewModel.setScreenActive(readToken, true)
-                    // Viewing this chat: suppress its notifications and clear any
- // already-posted card.
-                    com.alphamessenger.service.MessageNotifier.activeChatId = chatId
-                    runCatching {
-                        com.alphamessenger.service.MessageNotifier(notifCtx).cancelChat(chatId)
-                    }
-                }
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
-                    viewModel.setScreenActive(readToken, false)
-                    if (!viewModel.isScreenActive && com.alphamessenger.service.MessageNotifier.activeChatId == chatId) {
-                        com.alphamessenger.service.MessageNotifier.activeChatId = null
-                    }
-                }
-                else -> {}
-            }
-        }
-        readLifecycleOwner.lifecycle.addObserver(obs)
-        onDispose {
-            readLifecycleOwner.lifecycle.removeObserver(obs)
-            viewModel.setScreenActive(readToken, false)
-            if (!viewModel.isScreenActive && com.alphamessenger.service.MessageNotifier.activeChatId == chatId) {
-                com.alphamessenger.service.MessageNotifier.activeChatId = null
-            }
-        }
-    }
+    ChatReadLifecycle(viewModel, chatId)
     // --- Scroll-to-bottom FAB + auto-scroll rules ---
     //
     // Whether the last message is currently fully in view. We use
@@ -1422,7 +1318,7 @@ fun ChatScreen(
     }
     // Saved Messages: the tag shown (null = everything); a tag needs the whole history.
     var savedTag by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(savedTag) { if (savedTag != null) viewModel.revealStart { } }
+    LaunchedEffect(savedTag) { viewModel.showTag(savedTag) }
     val isSecret = state.secretOrigin.isNotEmpty()
     val torState by com.alphamessenger.data.EmbeddedTor.state.collectAsState()
     // The chat's own connection: checked until it is up, then now and then. Unknown (null)
@@ -1441,7 +1337,7 @@ fun ChatScreen(
         value = ""
     }
     val torPercent = if (isSecret) com.alphamessenger.ui.secret.rememberTorProgress(secretLinkUp) else null
-    var confirmSecretEnd by remember { mutableStateOf(false) }
+    var confirmSecretEnd by overlays::confirmSecretEnd
     var confirmDeleteChat by remember { mutableStateOf(false) }
     if (confirmDeleteChat) {
         val who = state.peerDisplayName.ifBlank { stringResource(R.string.profile_delete_fallback_contact) }
@@ -1454,23 +1350,7 @@ fun ChatScreen(
             onDismiss = { confirmDeleteChat = false },
         )
     }
-    if (confirmSecretEnd) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirmSecretEnd = false },
-            text = { Text(stringResource(R.string.secret_end_confirm)) },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    confirmSecretEnd = false
-                    viewModel.endSecretChat { onBack() }
-                }) { Text(stringResource(R.string.secret_end), color = colors.danger) }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { confirmSecretEnd = false }) {
-                    Text(stringResource(R.string.secret_not_now))
-                }
-            },
-        )
-    }
+    if (confirmSecretEnd) EndSecretChatDialog(overlays, viewModel, colors, onBack)
     val title = when {
         isSavedChat -> stringResource(R.string.menu_saved)
         isAssistant -> assistantProfile?.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.assistant_title)
@@ -1541,11 +1421,7 @@ fun ChatScreen(
     val underBarDp = with(androidx.compose.ui.platform.LocalDensity.current) { underBarPx.toDp() }
     val navBarPx = WindowInsets.navigationBars.getBottom(androidx.compose.ui.platform.LocalDensity.current)
     // The navigation bar is see-through here: our own frosted strip is under it.
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        val owner = Any()
-        com.alphamessenger.ui.theme.SystemBars.requestNav(owner, Color.Transparent)
-        onDispose { com.alphamessenger.ui.theme.SystemBars.releaseNav(owner) }
-    }
+    com.alphamessenger.ui.theme.NavigationBarColor(Color.Transparent)
     // Pins this reader closed (local only; a newly pinned message brings the bar back).
     val pinPrefs = remember { chatCtx.getSharedPreferences("pinned_hidden", android.content.Context.MODE_PRIVATE) }
     var hiddenPins by remember(chatId) { mutableStateOf(pinPrefs.getStringSet(chatId, emptySet()).orEmpty().toSet()) }
@@ -1564,82 +1440,7 @@ fun ChatScreen(
             // overlaps. At the top there is nothing to cover.
             com.alphamessenger.ui.components.NetworkBanner(online = networkOnline)
             if (selectionMode) {
-                val selPost = if (state.channel?.comments == true && state.isOwner && selectedIds.size == 1)
-                    selectedIds.first().substringBefore("#al").takeIf { id ->
-                        state.messages.any { it.id.substringBefore("#al") == id }
-                    } else null
-                // An album part can be picked on its own; a whole album brings all its parts.
-                val selMedia = if (protectedChannel) emptyList() else selectedIds.flatMap { id ->
-                    state.messages.find { it.id == id }?.let { it.albumItems ?: listOf(it) }
-                        ?: state.messages.firstNotNullOfOrNull { m -> m.albumItems?.find { it.id == id } }?.let(::listOf)
-                        ?: emptyList()
-                }.filter { it.mediaType in SAVEABLE_MEDIA && it.mediaRefJson != null && !it.isViewOnce }
-                    .distinctBy { it.id }
-                SelectionTopBar(
-                    count = selectedIds.size,
-                    colors = colors,
-                    onDownload = if (selMedia.isEmpty()) null else ({
-                        viewModel.saveMediaToGallery(selMedia)
-                        exitSelection()
-                    }),
-                    commentsOpen = selPost?.let { state.channel?.commentsOpen(it) == true },
-                    onToggleComments = {
-                        selPost?.let { id ->
-                            val nowOpen = state.channel?.commentsOpen(id) != true
-                            viewModel.setPostCommentsOpen(id, nowOpen)
-                            android.widget.Toast.makeText(chatCtx, chatCtx.getString(if (nowOpen) R.string.cmt_opened_toast else R.string.cmt_closed_toast), android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                        exitSelection()
-                    },
-                    onClose = { exitSelection() },
-                    onForward = {
-                        if (protectedChannel) {
-                            android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.channel_protected_toast), android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
- // one-time (view-once) messages are never forwarded.
-                        // Forward the rest; if any were dropped, tell the user why.
-                        val allowed = selectedIds.filter { id ->
-                            state.messages.find { it.id == id }?.isViewOnce != true
-                        }
-                        if (allowed.size < selectedIds.size)
-                            android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_viewonce_no_forward), android.widget.Toast.LENGTH_SHORT).show()
-                        if (allowed.isNotEmpty()) forwardIds = allowed
-                        }
-                    },
-                    onSaved = {
-                        if (protectedChannel) {
-                            android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.channel_protected_toast), android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
-                        // Quick forward to Saved Messages — no picker, no menu.
-                        val allowed = selectedIds.filter { id ->
-                            state.messages.find { it.id == id }?.isViewOnce != true
-                        }
-                        if (allowed.size < selectedIds.size)
-                            android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_viewonce_no_forward), android.widget.Toast.LENGTH_SHORT).show()
-                        if (allowed.isNotEmpty()) {
-                            viewModel.forwardToSaved(allowed)
-                            exitSelection()
-                            android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_saved_toast), android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                        }
-                    },
-                    onDelete = if (state.deleteScope(selectedIds) == DeleteScope.NONE) null
-                        else ({ deleteDialogIds = selectedIds.toList() }),
-                    onCopy = {
-                        if (protectedChannel) {
-                            android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.channel_protected_toast), android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
-                        val combined = state.messages
-                            .filter { it.id in selectedIds }
-                            .joinToString("\n") { com.alphamessenger.assistant.AssistantMarks.answerOf(it.text).ifBlank { it.mediaCaption ?: "" } }
-                        val cm = chatCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("msgs", combined))
-                        android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_copied), android.widget.Toast.LENGTH_SHORT).show()
-                        exitSelection()
-                        }
-                    },
-                )
+                ChatSelectionBar(overlays, viewModel, state, colors, protectedChannel)
             } else {
             android.os.Trace.beginSection("CT_TopBar"); val __ctb = System.nanoTime()
             if (scheduledMode) com.alphamessenger.ui.components.OptionTopBar(stringResource(R.string.schedule_list_title), onBack)
@@ -1704,6 +1505,7 @@ fun ChatScreen(
                 isSaved = isSavedChat || isAssistant,
                 assistant = isAssistant,
                 assistantVm = if (isAssistant) viewModel else null,
+                chatVm = viewModel,
                 assistantMemory = assistantProfile?.memory == true,
                 showCalls = state.channel == null && !isSecret,
                 showVoice = if (state.isGroup) state.groupCalls else state.peerCanCall,
@@ -1724,39 +1526,7 @@ fun ChatScreen(
             }
             // In-chat search bar (top-bar menu → "Search"): the matches come from the core,
             // the list stays whole and the bar at the bottom steps through them.
-            chatSearchQuery?.let { q ->
-                val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-                LaunchedEffect(Unit) { if (searchQuery == null) runCatching { searchFocus.requestFocus() } }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(colors.bgTertiary)
-                        .padding(start = 14.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(AlphaIcons.Outlined.Search, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    BasicTextField(
-                        value = q,
-                        onValueChange = { chatSearchQuery = it },
-                        singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(color = colors.textPrimary, fontSize = 16.sp),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.accent),
-                        modifier = Modifier.weight(1f).focusRequester(searchFocus),
-                        decorationBox = { inner ->
-                            if (q.isEmpty()) Text(stringResource(R.string.chat_search_hint), color = colors.textMuted, fontSize = 16.sp)
-                            inner()
-                        },
-                    )
-                    IconButton(onClick = { chatSearchQuery = null }, modifier = Modifier.size(32.dp)) {
-                        Icon(AlphaIcons.Outlined.Close, stringResource(R.string.chat_search_close), tint = colors.textSecondary, modifier = Modifier.size(18.dp))
-                    }
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = colors.alphaBorder)
-            }
+            chatSearchQuery?.let { q -> ChatSearchField(q, overlays, colors, searchQuery) }
             }
             // Mini-players (music, voice, video messages) float under the header
             // as pills of glass, like the pinned message — no panel of their own.
@@ -1791,7 +1561,7 @@ fun ChatScreen(
             }
             // Saved Messages: the tags in use, to show one at a time.
             if (isSavedChat && !scheduledMode) {
-                val tags = remember(state.messages) { savedTagCounts(state.messages) }
+                val tags = state.savedTags
                 if (tags.isNotEmpty() || savedTag != null) SavedTagBar(tags, savedTag, colors) { savedTag = it }
             }
             // Pinned messages: the shown one, tap = go to it (and to the next pin).
@@ -1905,7 +1675,8 @@ fun ChatScreen(
                         if (at > 0L) m.copy(timestamp = java.time.Instant.ofEpochMilli(at).toString()) else m
                     }.sortedByDescending { heldHere[it.id.substringBefore("#al")] ?: 0L }
                 }
-                .let { list -> savedTag?.let { t -> list.filter { t in it.myReactions } } ?: list }
+                .let { list -> savedTag?.let { t -> state.taggedMessages ?: list.filter { t in it.myReactions } } ?: list }
+                .let { list -> if (state.isGroup && MessageFilters.words.isNotEmpty()) list.filterNot { MessageFilters.hides(it) } else list }
             // Assistant: a reversed list keeps its bottom still, so a growing answer pushes
             // its own start up and away. Once that start reaches the top, the row above it
             // is placed in the measure pass itself (no correction a frame later), so the
@@ -2860,26 +2631,7 @@ fun ChatScreen(
         }
     }
 
-    if (pickerDiscard) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { pickerDiscard = false },
-            title = { Text(stringResource(R.string.chat_attach_discard_title), color = colors.textPrimary) },
-            text = { Text(stringResource(R.string.chat_attach_discard_text), color = colors.textSecondary) },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    pickerDiscard = false
-                    draftVm.discard()
-                    viewModel.setShowAttachPanel(false)
-                }) { Text(stringResource(R.string.chat_attach_discard_reset), color = colors.accent) }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { pickerDiscard = false }) {
-                    Text(stringResource(R.string.common_cancel), color = colors.textSecondary)
-                }
-            },
-            containerColor = colors.bgSecondary,
-        )
-    }
+    if (pickerDiscard) AttachDiscardDialog(overlays, viewModel, draftVm, colors)
 
     state.joinDialog?.let { (dlgTitle, dlgText) ->
         androidx.compose.material3.AlertDialog(
@@ -3085,27 +2837,7 @@ fun ChatScreen(
         )
     }
 
-    if (showLocationOffDialog) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showLocationOffDialog = false },
-            title = { Text(stringResource(R.string.chat_location_off_title), color = colors.textPrimary) },
-            text = { Text(stringResource(R.string.chat_location_off_text), color = colors.textSecondary) },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    showLocationOffDialog = false
-                    runCatching {
-                        locationSettings.launch(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-                    }
-                }) { Text(stringResource(R.string.chat_open_settings), color = colors.accent) }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { showLocationOffDialog = false }) {
-                    Text(stringResource(R.string.common_cancel), color = colors.textSecondary)
-                }
-            },
-            containerColor = colors.bgSecondary,
-        )
-    }
+    if (showLocationOffDialog) LocationOffDialog(overlays, colors, locationSettings)
 
     // Map picker — choose any point on the map and send it.
     if (showLocationPicker) {
@@ -3122,17 +2854,7 @@ fun ChatScreen(
     }
 
     // Location confirmation sheet (mini-map + Send) before sending.
-    pendingLocation?.let { loc ->
-        LocationConfirmSheet(
-            data = loc,
-            colors = colors,
-            onDismiss = { pendingLocation = null },
-            onSend = {
-                schedulable { viewModel.sendLocation(loc.lat, loc.lng, loc.name, loc.address) }
-                pendingLocation = null
-            },
-        )
-    }
+    pendingLocation?.let { loc -> ChatLocationConfirm(loc, overlays, viewModel, colors, schedulable) }
 
     // Fullscreen internal viewer for a tapped photo/video (incl. image/video
  // sent "as file"). classic: opens the album viewer over ALL photos/
@@ -3146,504 +2868,32 @@ fun ChatScreen(
     // thumbnail strip). MediaViewer knows nothing of MessageUi, Bubble or
     // ChatScreen.
     fullscreenMediaPath?.let { path ->
-        // Flat list of the chat's media messages (album items expanded),
-        // oldest→newest — the swipe order matches the message feed.
-        // A whisper or a view-once is opened only from its own row, under its own rules:
-        // paging through the chat's media must never reach it.
-        // A photo folded into an album already comes with the album: listing its own row too repeats it.
-        val galleryMsgs = remember(state.messages, state.whispers) {
-            state.messages.filterNot { it.hiddenInAlbum || it.isDeleted || it.isOneTime || it.id in state.whispers }.flatMap { m ->
-                // The album caption belongs to the album: every item shows it.
-                m.albumItems?.map { it.copy(mediaCaption = it.mediaCaption ?: m.mediaCaption) } ?: listOf(m)
-            }
-        }
-        // A place opens its own map, not a page here: paging over it would show black.
-        val galleryItems = remember(galleryMsgs) {
-            galleryMsgs.mapNotNull { it.toMediaItem() }.filter { it.kind != com.alphamessenger.ui.chat.media.MediaItem.Kind.LOCATION }
-        }
-        // MediaItem.id == MessageUi.id → reverse mapping for Overlay actions.
-        val msgById = remember(galleryMsgs) { galleryMsgs.associateBy { it.id } }
-        val startIndex = remember(path, fullscreenMediaMessageId, galleryItems) {
-            // First the EXACT message that was tapped. A forwarded copy shares
-            // the original's file path, so a path lookup would land on the first
-            // (oldest) message with the same file.
-            val byMessage = fullscreenMediaMessageId?.let { id ->
-                galleryItems.indexOfFirst { it.id == id }
-            }?.takeIf { it >= 0 }
-            byMessage ?: run {
-                val base = path.substringAfterLast('/').substringAfterLast('\\')
-                galleryItems.indexOfFirst { item ->
-                    item.localPath == path || run {
-                        val cached = viewModel.repository.cachedMediaPathIfPresent(item.refJson)
-                        cached == path || (cached != null && base.isNotEmpty() &&
-                            cached.substringAfterLast('/').substringAfterLast('\\') == base)
-                    }
-                }
-            }
-        }
-        // The SET defines the SOURCE, not the viewer. We page through the
-        // WHOLE chat media feed: swiping left/right moves to the neighbouring
- // photo or video instead of hitting the bounds of a
-        // single message.
-        val opened = if (startIndex >= 0) galleryItems.getOrNull(startIndex) else null
-        val ownerMsg = opened?.let { msgById[it.id] }
-        val albumSiblings = ownerMsg?.id?.substringBefore("#al")?.let { headId ->
-            state.messages.firstOrNull { it.id == headId }?.albumItems
-        }
-        // A stable set: recreating it on every recomposition cut the animation
-        // short (the Animatable was rebuilt, the hero lived ~120ms instead of 300).
-        // Fixed for the whole open: a reaction or reply reloads the message list,
-        // and a rebuilt set restarted the viewer (black screen, video still playing).
-        val collection = remember(path, fullscreenMediaMessageId) { when {
-            // Item not in the gallery (an image-as-file, not-yet-decrypted
-            // media). Find the message owning the path and take ITS id — else the
-            // Hero cannot find the bubble bounds and the transition degrades to
-            // a fade.
-            opened == null -> {
-                val ownerId = galleryMsgs.firstOrNull { m ->
-                    m.localMediaPath == path ||
-                        m.mediaRefJson?.let { r -> viewModel.repository.cachedMediaPathIfPresent(r) } == path
-                }?.id
-                com.alphamessenger.ui.chat.media.MediaCollection.single(
-                    AlphaMediaItem(
-                        id = ownerId ?: path,
-                        kind = AlphaMediaItem.kindOf("file", path),
-                        localPath = path,
-                    ),
-                )
-            }
-            // The whole chat feed, starting at the opened item. Album items are
-            // already expanded in galleryItems, so an album pages like any other
-            // item — and continues into the neighbouring messages.
-            else -> com.alphamessenger.ui.chat.media.MediaCollection.chat(galleryItems, startIndex)
-        } }
-        // The viewer covers the chat: what arrives meanwhile is read on return.
-        DisposableEffect(Unit) {
-            val cover = Any()
-            viewModel.setScreenCovered(cover, true)
-            onDispose { viewModel.setScreenCovered(cover, false) }
-        }
-        MediaViewer(
-            collection = collection,
-            downloadOf = { item -> item.refJson?.let { viewModel.transferUi.flowFor(com.alphamessenger.transfer.TransferKey.download(it)) } },
-            source = com.alphamessenger.ui.chat.media.MediaSource(
-                messageId = collection.items.getOrNull(collection.startIndex)?.id,
-            ),
-            onDismiss = {
-                fullscreenMediaPath = null
-                fullscreenMediaMessageId = null
-                // The viewer may have fetched the file itself (▶ on an
-                // undownloaded video) — the transfer engine does not know, and the
-                // bubble keeps a "download" badge. Ask for a re-check: consider()
-                // only reads the disk (an evicted file whose bytes are back becomes
-                // ready); it never starts a download the policy would not.
-                viewModel.transferUi.let { ui ->
-                    galleryMsgs.forEach { m ->
-                        val ref = m.mediaRefJson ?: return@forEach
-                        ui.consider(
-                            com.alphamessenger.transfer.TransferKey.download(ref), m.mediaType, m.mediaFilename,
-                            m.mediaSizeBytes ?: 0L, m.isOutgoing, m.localMediaPath, m.id,
-                        )
-                    }
-                }
-            },
-            onDownload = { item ->
-                msgById[item.id]?.let { viewModel.saveMediaToGallery(listOf(it)) }
-            },
-            repository = viewModel.repository,
-            // The "three dots" menu actions — the same operations as in chat.
-            onForward = { item ->
-                msgById[item.id]?.let { m ->
-                    fullscreenMediaPath = null
-                    forwardIds = listOf(m.id)
-                }
-            },
-            onReply = { item ->
-                msgById[item.id]?.let { m ->
-                    fullscreenMediaPath = null
-                    viewModel.setReplyTo(m)
-                }
-            },
- // Answer / react right from the viewer — the viewer stays open.
-            onQuickReply = { item, text ->
-                msgById[item.id]?.let { m ->
-                    viewModel.sendQuickReply(m, text) { ok ->
-                        android.widget.Toast.makeText(
-                            chatCtx,
-                            chatCtx.getString(if (ok) R.string.viewer_reply_sent else R.string.chat_media_send_failed),
-                            android.widget.Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                }
-            },
-            onReact = if (state.reactionPolicy.enabled) ({ item, emoji -> react(item.id.substringBefore("#al"), emoji) }) else null,
-            reactionPolicy = state.reactionPolicy,
-            myReactions = { item ->
-                state.messages.firstOrNull { it.id == item.id.substringBefore("#al") }?.myReactions ?: emptySet()
-            },
-            reactions = { item ->
-                state.messages.firstOrNull { it.id == item.id.substringBefore("#al") }?.reactions ?: emptyMap()
-            },
-            onShowInChat = { item ->
-                msgById[item.id]?.let { m ->
-                    fullscreenMediaPath = null
-                    // An album child id of the form "<msg>#alN" → jump to the
-                    // head message itself.
-                    val target = m.id.substringBefore("#al")
-                    highlightedId = target
-                    mediaScrollToId = target
-                }
-            },
-            onShare = { item ->
-                msgById[item.id]?.let { m ->
-                    fullscreenMediaPath = null
-                    scope.launch {
-                        val ref = m.mediaRefJson
-                        val path = m.localMediaPath?.takeIf { java.io.File(it).exists() }
-                            ?: ref?.let { MediaPathCache[it] }?.takeIf { java.io.File(it).exists() }
-                            ?: ref?.let { viewModel.repository.downloadMediaToCache(it) }
-                        if (path != null) shareMediaExternally(chatCtx, path, m.mediaFilename, m.mediaType)
-                        else android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_file_prepare_failed), android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onOpenWith = { item ->
-                msgById[item.id]?.let { m ->
-                    scope.launch {
-                        val ref = m.mediaRefJson
-                        val path = m.localMediaPath?.takeIf { java.io.File(it).exists() }
-                            ?: ref?.let { MediaPathCache[it] }?.takeIf { java.io.File(it).exists() }
-                            ?: ref?.let { viewModel.repository.downloadMediaToCache(it) }
-                        if (path != null) openFileExternally(chatCtx, path, m.mediaType, m.mediaFilename)
-                        else android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_file_not_downloaded), android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-        )
+        ChatMediaViewerHost(path, overlays, viewModel, state, scope, react)
     }
 
-    channelVoice?.let { msg ->
-        com.alphamessenger.ui.channel.ChannelVoiceSheet(
-            name = msg.senderName.orEmpty(),
-            avatarPath = msg.senderAvatarPath.orEmpty(),
-            anonymous = state.channel?.anon == true || state.discussion?.cfg?.anon == true || (state.channel == null && state.discussion == null),
-            colors = colors,
-            inGroup = state.channel == null && state.discussion == null,
-            onReply = if (readerOnly) null else ({ replyAndType(msg); channelVoice = null }),
-            onDismiss = { channelVoice = null },
-        )
-    }
+    channelVoice?.let { msg -> ChatChannelVoice(msg, overlays, state, colors, readerOnly, replyAndType) }
 
     // Tapping a group avatar opens the SAME profile as in the dialogs — one
     // screen for both cases (ChatListScreen shows it too).
-    avatarPreview?.let { msg ->
-        val npub = msg.senderNpub?.takeIf { it.isNotBlank() }
-        // Cover and presence live in the ViewModel exactly as long as the sheet
-        // is open.
-        val member by viewModel.memberProfile.collectAsState()
-        DisposableEffect(msg.senderId) {
-            viewModel.openMemberProfile(msg.senderId)
-            onDispose { viewModel.closeMemberProfile() }
-        }
-        ProfileScreen(
-            displayName = msg.senderName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.chat_member_fallback),
-            avatarPath = msg.senderAvatarPath.orEmpty(),
-            npub = npub.orEmpty(),
-            avatarSeed = msg.senderId,
-            colors = colors,
-            bannerPath = member?.coverPath.orEmpty(),
-            videoPath = member?.videoPath.orEmpty(),
-            status = profileStatusOf(member?.status ?: "offline"),
-            statusText = member?.statusText.orEmpty(),
-            statusColor = member?.statusColor?.takeIf { it != 0 },
-            bio = member?.bio.orEmpty(),
-            lastSeen = lastSeenLabel(member?.lastSeen ?: 0L),
-            // A 1:1 chat with this member may not exist yet — nothing to delete.
-            showDeleteChat = false,
-            onMessage = { avatarPreview = null; npub?.let(onOpenDirectChat) },
-            onVoiceCall = if (member?.canCall == false) null else ({
-                avatarPreview = null
-                npub?.let { n ->
-                    viewModel.openDirectChatWith(n) { id ->
-                        com.alphamessenger.calls.CallLauncher.start(chatCtx, id, com.alphamessenger.calls.CallType.AUDIO)
-                    }
-                }
-            }),
-            onVideoCall = if (member?.canVideo == false) null else ({
-                avatarPreview = null
-                npub?.let { n ->
-                    viewModel.openDirectChatWith(n) { id ->
-                        com.alphamessenger.calls.CallLauncher.start(chatCtx, id, com.alphamessenger.calls.CallType.VIDEO)
-                    }
-                }
-            }),
-            onInfo = { avatarPreview = null; npub?.let { onOpenMemberInfo(msg.senderId, it) } },
-            onBlock = {
-                avatarPreview = null
-                viewModel.blockMember(npub.orEmpty(), msg.senderName.orEmpty(), msg.senderAvatarPath.orEmpty())
-            },
-            onDismiss = { avatarPreview = null },
-        )
-    }
+    avatarPreview?.let { msg -> MemberProfileCard(msg, overlays, viewModel, colors, onOpenDirectChat, onOpenMemberInfo) }
 
     // --- Link-action bottom sheet (tap on a link in text) ---
-    pendingLinkAction?.let { action ->
-        LinkActionSheet(
-            action = action,
-            colors = colors,
-            onDismiss = { pendingLinkAction = null },
-            onOpenInvite = { link ->
-                pendingLinkAction = null
-                viewModel.joinViaLink(link) { m ->
-                    android.widget.Toast.makeText(chatCtx, m, android.widget.Toast.LENGTH_LONG).show()
-                }
-            },
-        )
-    }
+    pendingLinkAction?.let { action -> ChatLinkActionSheet(action, overlays, viewModel, colors) }
 
     // --- Who reacted (from a bubble's "+N" / long-press on a pill) ---
-    reactionsMsg?.let { m ->
-        val live = state.messages.firstOrNull { it.id == m.id } ?: m
-        val me by androidx.compose.runtime.produceState<uniffi.alphamessenger.ProfileInfo?>(null) {
-            value = runCatching { viewModel.repository.getMyProfile() }.getOrNull()
-        }
-        ReactionsListSheet(
-            message = live,
-            ownId = state.ownId,
-            myName = me?.displayName.orEmpty(),
-            myAvatar = me?.avatarPath.orEmpty(),
-            nameOf = { sid ->
-                state.peerProfiles[sid]?.displayName?.takeIf { it.isNotBlank() }
-                    ?: (if (!state.isGroup) state.peerDisplayName.takeIf { it.isNotBlank() } else null)
-                    ?: stringResource(R.string.chat_member_fallback)
-            },
-            avatarOf = { sid -> state.peerProfiles[sid]?.avatarPath.orEmpty().ifBlank { if (!state.isGroup) state.peerAvatarPath else "" } },
-            colors = colors,
-            onToggle = { emoji -> react(live.id, emoji) },
-            onDismiss = { reactionsMsg = null },
-        )
-    }
+    reactionsMsg?.let { m -> ChatReactionsSheet(m, overlays, viewModel, state, colors, react) }
 
     // --- Scheduled view: replace the content of a waiting message ---
-    replaceChooserMsg?.let { m ->
-        val start = {
-            val id = m.id.substringBefore("#al")
-            replaceChooserMsg = null
-            replaceHeld = id to (heldHere[id] ?: System.currentTimeMillis())
-            // The caption stays: the new content opens in the review with it.
-            draft.setCaption(m.mediaCaption ?: m.text.takeIf { it.isNotBlank() })
-        }
-        ReplaceKindSheet(
-            colors = colors,
-            onGallery = {
-                start()
-                replaceVisualPicker.launch(
-                    androidx.activity.result.PickVisualMediaRequest(
-                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo,
-                    ),
-                )
-            },
-            onFile = { start(); filePicker.launch("*/*") },
-            onMusic = { start(); audioPicker.launch("audio/*") },
-            onDismiss = { replaceChooserMsg = null },
-        )
-    }
+    replaceChooserMsg?.let { m -> ChatReplaceChooser(m, overlays, colors, draft, heldHere, replaceVisualPicker, filePicker, audioPicker) }
 
     // --- Scheduled view: actions on a waiting message ---
-    if (scheduledMode) actionSheetMsg?.let { msg ->
-        val id = msg.id.substringBefore("#al")
-        ScheduledActionsSheet(
-            atMillis = heldHere[id] ?: System.currentTimeMillis(),
-            canEdit = (msg.text.isNotBlank() || msg.isMedia) && !msg.isStickerLike,
-            colors = colors,
-            onSendNow = { actionSheetMsg = null; viewModel.sendHeldNow(id) },
-            onReschedule = { actionSheetMsg = null; rescheduleId = id },
-            onEdit = { actionSheetMsg = null; editingMsg = msg },
-            // Replace = the waiting message is dropped and the new media is sent
-            // through the usual review, held for the same time.
-            // Replace with anything: photo/video, a file (apk, pdf...) or music.
-            onReplace = if (msg.isMedia) ({ actionSheetMsg = null; replaceChooserMsg = msg }) else null,
-            onDelete = { actionSheetMsg = null; viewModel.cancelHeld(id) },
-            onDismiss = { actionSheetMsg = null },
-        )
-    }
+    if (scheduledMode) actionSheetMsg?.let { msg -> ChatScheduledActions(msg, overlays, viewModel, colors, heldHere) }
 
     // --- Single-tap action sheet (reactions bar + actions) ---
     if (!scheduledMode) actionSheetMsg?.let { msg ->
-        // A discussion's moderator on someone else's comment: the author's
-        // restriction as it is right now, from the core.
-        val moderated = state.discussion?.canModerate == true && !msg.isOutgoing && !msg.isDeleted &&
-            msg.callLog == null && msg.timerSeconds == null
-        val mutedUntil by androidx.compose.runtime.produceState(0L, msg.id, moderated) {
-            if (moderated) value = viewModel.commenterMutedUntil(msg)
-        }
-        MessageActionSheet(
-            message = msg,
-            colors = colors,
-            anchor = menuSpot?.takeIf { it.first == msg.id }?.second?.bounds
-                ?: menuRow?.takeIf { it.first == msg.id }?.second
-                ?: bubbleBounds[msg.id]?.bounds ?: messageBounds[msg.id],
-            hole = menuSpot?.takeIf { it.first == msg.id }?.second?.shape ?: bubbleBounds[msg.id]?.shape,
-            haze = chatHaze,
-            moderation = if (moderated) ({
-                com.alphamessenger.ui.channel.CommentModerationSection(
-                    authorName = msg.senderName.orEmpty(),
-                    mutedUntil = mutedUntil,
-                    colors = colors,
-                    onAction = { choice -> viewModel.moderateComment(choice.on(msg)); actionSheetMsg = null },
-                )
-            }) else null,
-            reactionPolicy = state.reactionPolicy,
-            startWithPicker = actionSheetPicker,
-            readerOnly = readerOnly,
-            canDelete = state.deleteScope(msg) != DeleteScope.NONE,
-            // Only while the channel has comments on: closing or opening one post.
-            onToggleComments = if (state.channel?.comments == true && state.isOwner) ({
-                val pid = msg.id.substringBefore("#al")
-                viewModel.setPostCommentsOpen(pid, state.channel?.commentsOpen(pid) != true)
-                actionSheetMsg = null
-            }) else null,
-            commentsOpen = state.channel?.commentsOpen(msg.id.substringBefore("#al")) == true,
-            onTogglePin = if (state.canPin && !msg.isDeleted && msg.callLog == null && msg.timerSeconds == null)
-                ({ viewModel.togglePin(msg.id); actionSheetMsg = null }) else null,
-            isPinned = msg.id.substringBefore("#al") in state.pinnedIds,
-            onDismiss = { actionSheetMsg = null },
-            onSelectText = if ((msg.text.isNotBlank() || !msg.mediaCaption.isNullOrBlank()) && !msg.isDeleted && !msg.isStickerLike) {
-                { selectTextOf = msg.text.ifBlank { msg.mediaCaption.orEmpty() }; selectTextMsg = msg; actionSheetMsg = null }
-            } else null,
-            onReact = { emoji -> react(msg.id, emoji); actionSheetMsg = null },
-            onReply = { replyAndType(msg); actionSheetMsg = null },
-            onCopy = {
-                if (protectedChannel) {
-                    android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.channel_protected_toast), android.widget.Toast.LENGTH_SHORT).show()
-                } else {
-                val cm = chatCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                    as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("msg", msg.text.ifBlank { msg.mediaCaption ?: "" }))
-                android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_copied), android.widget.Toast.LENGTH_SHORT).show()
-                }
-                actionSheetMsg = null
-            },
-            onEdit = { editingMsg = msg; actionSheetMsg = null },
-            onDelete = { deleteDialogIds = listOf(msg.id); actionSheetMsg = null },
-            // Our own message that has not gone out yet: the queue knows whether
-            // work is running or has failed, and the offers differ. Ask the queue,
-            // not the transfer engine: its state lives in memory and does not
-            // survive a restart, while the work sits on disk.
-            onCancelSend = if (msg.isOutgoing && viewModel.sendInFlight(msg.id))
-                { { viewModel.cancelUpload(msg.id); actionSheetMsg = null } } else null,
-            onRetrySend = if (msg.isOutgoing && viewModel.sendFailed(msg.id))
-                { { viewModel.retryPendingMedia(msg.id); actionSheetMsg = null } }
-            // A text still under the clock: it is not out, so nothing else applies to it yet.
-            else if (msg.isOutgoing && msg.status == MessageStatus.SENDING && !msg.isMedia && !msg.isDeleted)
-                { { viewModel.resendNow(); actionSheetMsg = null } }
-            else null,
-            onForward = {
- // one-time (view-once) messages are never forwarded;
-                // neither are a protected channel's posts.
-                if (protectedChannel)
-                    android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.channel_protected_toast), android.widget.Toast.LENGTH_SHORT).show()
-                else if (msg.isViewOnce)
-                    android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_viewonce_no_forward), android.widget.Toast.LENGTH_SHORT).show()
-                else forwardIds = listOf(msg.id)
-                actionSheetMsg = null
-            },
-            onSaved = {
-                if (protectedChannel)
-                    android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.channel_protected_toast), android.widget.Toast.LENGTH_SHORT).show()
-                else if (msg.isViewOnce)
-                    android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_viewonce_no_forward), android.widget.Toast.LENGTH_SHORT).show()
-                else viewModel.forwardToSaved(listOf(msg.id))
-                actionSheetMsg = null
-            },
-            onSelect = {
-                selectionMode = true
-                selectedIds = selectedIds + msg.id
-                actionSheetMsg = null
-            },
-            onSaveGallery = {
-                viewModel.saveMediaToGallery(msg.albumItems ?: listOf(msg))
-                actionSheetMsg = null
-            },
-            onSaveSticker = if (protectedChannel) null
-            else if (!msg.isMedia && com.alphamessenger.ui.emoji.bigEmojiOf(msg.text) != null &&
-                com.alphamessenger.ui.emoji.AnimatedEmoji.codeOf(chatCtx, msg.text.trim()) != null) ({
-                // A big animated emoji: kept among my stickers as its animation.
-                actionSheetMsg = null
-                scope.launch {
-                    val ok = com.alphamessenger.ui.sticker.StickerStore.saveAnimatedEmoji(
-                        chatCtx, msg.text.trim(), chatCtx.getString(R.string.sticker_saved_pack))
-                    android.widget.Toast.makeText(chatCtx, chatCtx.getString(if (ok) R.string.sticker_saved else R.string.chat_file_prepare_failed),
-                        android.widget.Toast.LENGTH_SHORT).show()
-                }
-            })
-            else if (!msg.isSticker) null else ({
-                actionSheetMsg = null
-                scope.launch {
-                    val ref = msg.mediaRefJson
-                    val path = msg.localMediaPath?.takeIf { java.io.File(it).exists() }
-                        ?: ref?.let { MediaPathCache[it] }?.takeIf { java.io.File(it).exists() }
-                        ?: ref?.let { viewModel.repository.downloadMediaToCache(it) }
-                    val ok = path != null && com.alphamessenger.ui.sticker.StickerStore.saveReceived(
-                        chatCtx, path, ref, msg.stickerEmoji.orEmpty(), chatCtx.getString(R.string.sticker_saved_pack))
-                    android.widget.Toast.makeText(chatCtx, chatCtx.getString(if (ok) R.string.sticker_saved else R.string.chat_file_prepare_failed),
-                        android.widget.Toast.LENGTH_SHORT).show()
-                }
-            }),
-            onSaveGif = if (!msg.isGif || protectedChannel || msg.isViewOnce) null else ({
-                actionSheetMsg = null
-                scope.launch {
-                    val ref = msg.mediaRefJson
-                    val path = msg.localMediaPath?.takeIf { java.io.File(it).exists() }
-                        ?: ref?.let { MediaPathCache[it] }?.takeIf { java.io.File(it).exists() }
-                        ?: ref?.let { viewModel.repository.downloadMediaToCache(it) }
-                    val ok = path != null &&
-                        com.alphamessenger.ui.gif.GifLibrary.save(chatCtx, java.io.File(path), msg.mediaCaption.orEmpty())
-                    android.widget.Toast.makeText(chatCtx, chatCtx.getString(if (ok) R.string.gif_saved else R.string.chat_file_prepare_failed),
-                        android.widget.Toast.LENGTH_SHORT).show()
-                }
-            }),
-            onShare = {
-                actionSheetMsg = null
-                scope.launch {
-                    // An album goes out whole; a single message as itself.
-                    val items = (msg.albumItems ?: listOf(msg)).mapNotNull { m ->
-                        val ref = m.mediaRefJson
-                        val path = m.localMediaPath?.takeIf { java.io.File(it).exists() }
-                            ?: ref?.let { MediaPathCache[it] }?.takeIf { java.io.File(it).exists() }
-                            ?: ref?.let { viewModel.repository.downloadMediaToCache(it) }
-                        path?.let { com.alphamessenger.util.ShareOut.Item(it, m.mediaFilename, m.mediaType) }
-                    }
-                    val ok = items.isNotEmpty() &&
-                        com.alphamessenger.util.ShareOut.share(chatCtx, items, chatCtx.getString(R.string.common_share))
-                    if (!ok) android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_file_prepare_failed), android.widget.Toast.LENGTH_SHORT).show()
-                }
-            },
-            onClearCache = {
-                val items = msg.albumItems ?: listOf(msg)
-                val refs = items.mapNotNull { it.mediaRefJson }
-                refs.forEach { ref ->
-                    MediaPathCache.remove(ref)
-                    runCatching { MediaImageCache.remove(ref) }
-                    runCatching { DocumentThumbCache.remove(ref) }
-                    MediaCacheEvictions.evict(ref)
-                }
-                // Deletion and the sender-copy decision happen in the ViewModel,
-                // in the background: telling whether the send has finished needs a
-                // queue query. The screen only shows the result, and success means
-                // bytes REALLY freed — not "the file exists somewhere", which is
-                // exactly the case where nothing was deleted.
-                viewModel.clearMediaCache(msg) { freed ->
-                    android.widget.Toast.makeText(
-                        chatCtx,
-                        if (freed > 0L)
-                            chatCtx.getString(R.string.chat_cache_cleared, com.alphamessenger.media.MediaSizeFormat.short(freed))
-                        else chatCtx.getString(R.string.chat_cache_empty),
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
-                }
-                actionSheetMsg = null
-            },
+        ChatActionSheetHost(
+            msg, overlays, viewModel, state, colors, bubbleBounds, messageBounds, chatHaze,
+            protectedChannel, readerOnly, scope, react, replyAndType,
         )
     }
 
@@ -3656,106 +2906,13 @@ fun ChatScreen(
         )
     }
     // An incoming whisper, read under the finger.
-    whisperOpen?.let { id ->
-        if (state.whispers[id]?.glance == true) {
-            com.alphamessenger.ui.chat.whisper.GlanceReader(
-                senderName = state.peerDisplayName.ifBlank { stringResource(R.string.chat_member_fallback) },
-                loadSecret = { viewModel.whisperSecret(id) },
-                loadMedia = { ref -> viewModel.whisperPhoto(ref) },
-                onBurn = { used, shot ->
-                    com.alphamessenger.ui.chat.whisper.WhisperBurnFx.mark(id)
-                    viewModel.burnWhisper(id, used, shot)
-                },
-                onForgetMedia = { ref -> viewModel.forgetWhisperPhoto(ref) },
-                onClose = { whisperOpen = null },
-            )
-        } else {
-            com.alphamessenger.ui.chat.whisper.WhisperReader(
-                senderName = state.peerDisplayName.ifBlank { stringResource(R.string.chat_member_fallback) },
-                loadSecret = { viewModel.whisperSecret(id) },
-                loadPhoto = { ref -> viewModel.whisperPhoto(ref) },
-                onBurn = { used, shot ->
-                    com.alphamessenger.ui.chat.whisper.WhisperBurnFx.mark(id)
-                    viewModel.burnWhisper(id, used, shot)
-                },
-                onForgetPhoto = { ref -> viewModel.forgetWhisperPhoto(ref) },
-                onClose = { whisperOpen = null },
-            )
-        }
-    }
+    whisperOpen?.let { id -> ChatWhisperReader(id, overlays, viewModel, state) }
 
     // --- Disappearing-messages timer picker ---
-    if (showTimerDialog) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showTimerDialog = false },
-            containerColor = colors.bgSecondary,
-            title = { Text(stringResource(R.string.chat_disappearing), color = colors.textPrimary) },
-            text = {
-                Column {
-                    Text(
-                        stringResource(R.string.chat_disappearing_hint),
-                        color = colors.textSecondary, fontSize = 13.sp,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    CHAT_TIMER_OPTIONS.forEach { opt ->
-                        val selected = state.chatTimerSeconds == opt.seconds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    viewModel.setChatTimer(opt.seconds)
-                                    showTimerDialog = false
-                                }
-                                .padding(horizontal = 8.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                if (selected) AlphaIcons.Filled.RadioButtonChecked else AlphaIcons.Outlined.RadioButtonUnchecked,
-                                null,
-                                tint = if (selected) colors.accent else colors.textMuted,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                stringResource(opt.labelRes),
-                                color = if (selected) colors.accent else colors.textPrimary,
-                                fontSize = 15.sp,
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = { showTimerDialog = false }) {
-                    Text(stringResource(R.string.common_close), color = colors.accent)
-                }
-            },
-        )
-    }
+    if (showTimerDialog) ChatTimerDialog(overlays, viewModel, state, colors)
 
     // --- Forward target picker ---
-    forwardIds?.let { ids ->
-        ForwardTargetsPicker(
-            viewModel = viewModel,
-            summary = forwardSummary(state.messages.filter { it.id in ids }),
-            colors = colors,
-            onDismiss = { forwardIds = null },
-            onConfirm = { targetIds, comment, plain ->
- // classic multi-forward: send the selected messages to
-                // EVERY chosen recipient at once (reuse pipeline, no re-upload), plus an
-                // optional comment. Stay in the current screen; a toast confirms.
-                viewModel.forwardToTargets(ids, targetIds, comment, plain)
-                forwardIds = null
-                exitSelection()
-                android.widget.Toast.makeText(
-                    chatCtx,
-                    if (targetIds.size > 1) chatCtx.getString(R.string.chat_forwarded_count, targetIds.size) else chatCtx.getString(R.string.chat_forwarded),
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
-            },
-        )
-    }
+    forwardIds?.let { ids -> ChatForwardPicker(ids, overlays, viewModel, state, colors) }
 
     // --- Delete confirmation (for me / for everyone) ---
     deleteDialogIds?.let { ids ->
@@ -4126,6 +3283,8 @@ private fun ChatTopBar(
     assistant: Boolean = false,
     /** A bot's chat: its conversations live here, not in the (already huge) screen function. */
     assistantVm: ChatViewModel? = null,
+    /** The chat's model, for menu actions that run past the menu (delete my messages). */
+    chatVm: ChatViewModel? = null,
     assistantMemory: Boolean = false,
     /** Call buttons (not in Saved Messages, not in a channel). */
     showCalls: Boolean = true,
@@ -4134,6 +3293,8 @@ private fun ChatTopBar(
     showVideo: Boolean = true,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var askDeleteMine by remember { mutableStateOf(false) }
+    if (askDeleteMine && chatVm != null) DeleteMyMessagesDialog(chatVm) { askDeleteMine = false }
     var conversationsOpen by remember { mutableStateOf(false) }
     val barCtx = androidx.compose.ui.platform.LocalContext.current
     val onNewConversation: () -> Unit = {
@@ -4167,17 +3328,11 @@ private fun ChatTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(58.dp)
+                .height(CHAT_BAR_HEIGHT)
                 .padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(
-                    AlphaIcons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = stringResource(R.string.common_back),
-                    tint = colors.textPrimary,
-                )
-            }
+            BackWithUnread(chatId = seed, colors = colors, onBack = onBack)
             // Real peer avatar (if cached from a ProfileUpdate) wins over the
             // deterministic gradient placeholder. Coil decodes off the Main
             // thread + downsamples + caches — the old remember{ decodeFile }
@@ -4338,10 +3493,7 @@ private fun ChatTopBar(
                                     tintOverride = if (noStore) colors.accent else null,
                                     checked = noStore,
                                 ) { menuOpen = false; onToggleNoStore() }
-                                ChatMenuRow(AlphaIcons.Outlined.VerticalAlignTop, stringResource(R.string.chat_scroll_to_top), colors) {
-                                    menuOpen = false; onScrollToTop()
-                                }
-                                if (!isSaved) ChatMenuRow(AlphaIcons.Outlined.Palette, stringResource(R.string.look_menu), colors) {
+                                if (!isSaved) ChatMenuRow(AlphaIcons.Outlined.Image, stringResource(R.string.look_menu), colors) {
                                     menuOpen = false; com.alphamessenger.ui.chat.look.ChatLooks.editMine = true
                                 }
                                 if (assistant) ChatMenuRow(AlphaIcons.Outlined.History, stringResource(R.string.assistant_conversations), colors) {
@@ -4361,6 +3513,13 @@ private fun ChatTopBar(
                                 if (channelMenu?.reader != true) ChatMenuRow(AlphaIcons.Outlined.DeleteSweep, stringResource(R.string.chat_clear_history), colors) {
                                     menuOpen = false; onClearHistory()
                                 }
+                                if (isGroup && channelMenu == null && !secret) ChatMenuRow(
+                                    icon = AlphaIcons.Outlined.DeleteSweep,
+                                    label = stringResource(R.string.chat_delete_mine),
+                                    colors = colors,
+                                    tintOverride = colors.danger,
+                                    labelColorOverride = colors.danger,
+                                ) { menuOpen = false; askDeleteMine = true }
                                 if (channelMenu != null) {
                                     // A channel is left (an owner deletes it in its settings).
                                     channelMenu.onLeave?.let { leave ->
@@ -4379,6 +3538,14 @@ private fun ChatTopBar(
                                     tintOverride = colors.danger,
                                     labelColorOverride = colors.danger,
                                 ) { menuOpen = false; onDeleteChat() }
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                    thickness = 0.5.dp,
+                                    color = colors.alphaBorder,
+                                )
+                                ChatMenuRow(AlphaIcons.Outlined.VerticalAlignTop, stringResource(R.string.chat_scroll_to_top), colors) {
+                                    menuOpen = false; onScrollToTop()
+                                }
                             }
                         }
                     }
@@ -5296,6 +4463,7 @@ private fun MessageBubble(
                             onTap = onMediaActions,
                             onLongPress = onLongPress,
                             contentPadding = BubbleTokens.compactPadding(message.isOutgoing, hasTail(message)),
+                            clipContent = true,
                         ),
                     ) {
                         // Unified "Forwarded" badge — same as every other bubble type.
@@ -5392,7 +4560,7 @@ private fun MessageBubble(
                             showTail = hasTail(message),
                             bubbleShape = bubbleShape,
                             bubbleColor = bubbleColor,
-                            maxWidth = 290.dp,
+                            maxWidth = BubbleTokens.textBubbleMaxWidth(isGroup && !message.isOutgoing),
                             onTap = onMediaActions,
                             onLongPress = onLongPress,
                             contentPadding = BubbleTokens.compactPadding(message.isOutgoing, hasTail(message)),
@@ -5696,7 +4864,7 @@ private fun MessageBubble(
                     showTail = showTail,
                     bubbleShape = bubbleShape,
                     bubbleColor = bubbleColor,
-                    maxWidth = com.alphamessenger.ui.channel.LocalChannelPostWidth.current ?: BubbleTokens.textBubbleMaxW,
+                    maxWidth = com.alphamessenger.ui.channel.LocalChannelPostWidth.current ?: BubbleTokens.textBubbleMaxWidth(isGroup && !message.isOutgoing),
                     onTap = onTap,
                     onLongPress = onLongPress,
                 ),
@@ -5785,6 +4953,9 @@ private fun MessageBubble(
         }
     }
     }
+
+/** The chat header and the selection bar that replaces it: one height, no jump. */
+private val CHAT_BAR_HEIGHT = 58.dp
 
 private const val PLAIN_TEXT_SP = 16.5f
 private const val PLAIN_LINE_SP = 24f
@@ -6635,7 +5806,7 @@ internal suspend fun openFileExternally(
 }
 
 /** Share one message's media with other apps: a properly named copy, exact type. */
-private suspend fun shareMediaExternally(
+internal suspend fun shareMediaExternally(
     ctx: android.content.Context,
     decryptedPath: String,
     filename: String?,
@@ -7260,6 +6431,7 @@ private fun MusicListSheet(
                         )
                     }
                 }
+                MusicSleepTimer(controller, accent)
                 Spacer(Modifier.height(8.dp))
             }
             Text(
@@ -7412,7 +6584,7 @@ private val MORE_REACTIONS = listOf("🔥", "👏", "😍", "🎉", "🤔", "�
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MessageActionSheet(
+internal fun MessageActionSheet(
     message: MessageUi,
     colors: AlphaColorScheme,
     onDismiss: () -> Unit,
@@ -7455,8 +6627,12 @@ private fun MessageActionSheet(
     /** The chat's glass source (the menu beside the message is frosted with it). */
     haze: com.alphamessenger.ui.components.GlassState? = null,
     startWithPicker: Boolean = false,
+    /** A photo may be copied out (not in a protected chat, not view-once). */
+    allowCopyPhoto: Boolean = false,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val copyCtx = androidx.compose.ui.platform.LocalContext.current
+    val copyOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     // "+" swaps the action list for the full emoji grid (any emoji as a reaction).
     var pickAnyEmoji by remember { mutableStateOf(startWithPicker) }
     val imeController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -7558,6 +6734,22 @@ private fun MessageActionSheet(
             // A GIF has its own "Save GIF": the gallery row would only repeat it.
             if (onSaveGif == null && message.isMedia && (message.mediaType == "image" || message.mediaType == "video" || message.mediaType == "album")) {
                 ActionRow(AlphaIcons.Outlined.Download, stringResource(R.string.chat_save_to_gallery), colors, onSaveGallery)
+            }
+            if (allowCopyPhoto && message.isMedia && message.mediaType == "image" && !message.isGif && !message.isStickerLike) {
+                ActionRow(AlphaIcons.Outlined.Image, stringResource(R.string.chat_copy_photo), colors, onClick = {
+                    onDismiss()
+                    // Outlives the menu: it closes before the photo is ready.
+                    copyOwner.lifecycle.coroutineScope.launch {
+                        val ref = message.mediaRefJson
+                        val path = message.localMediaPath?.takeIf { java.io.File(it).exists() }
+                            ?: ref?.let { MediaPathCache[it] }?.takeIf { java.io.File(it).exists() }
+                            ?: ref?.let { com.alphamessenger.ui.emoji.AnimatedEmoji.repo?.downloadMediaToCache(it) }
+                        val ok = path != null && com.alphamessenger.util.ShareOut.copyImage(
+                            copyCtx, com.alphamessenger.util.ShareOut.Item(path, message.mediaFilename, "image"))
+                        android.widget.Toast.makeText(copyCtx, copyCtx.getString(if (ok) R.string.chat_photo_copied else R.string.chat_file_prepare_failed),
+                            android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                })
             }
             onSaveGif?.let { ActionRow(AlphaIcons.Outlined.Gif, stringResource(R.string.gif_save), colors, it) }
             // A big emoji goes to my stickers as an animated one: said plainly, not "save sticker".
@@ -7679,7 +6871,7 @@ private fun ActionRow(
 // --- Selection-mode top bar (long-press multi-select) ---
 
 @Composable
-private fun SelectionTopBar(
+internal fun SelectionTopBar(
     count: Int,
     colors: AlphaColorScheme,
     onClose: () -> Unit,
@@ -7698,7 +6890,7 @@ private fun SelectionTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = chatStatusPad())
-            .height(56.dp)
+            .height(CHAT_BAR_HEIGHT)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -7742,7 +6934,7 @@ private fun SelectionTopBar(
  *  side-by-side, "Pick another file" / "Cancel". Strings from resources. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AttachmentRejectionSheet(
+internal fun AttachmentRejectionSheet(
     rej: AttachmentRejectionUi,
     colors: com.alphamessenger.ui.theme.AlphaColorScheme,
     onPickAnother: () -> Unit,
@@ -8037,7 +7229,7 @@ private object NoTextToolbar : androidx.compose.ui.platform.TextToolbar {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SelectTextSheet(
+internal fun SelectTextSheet(
     text: String,
     canReply: Boolean,
     colors: AlphaColorScheme,

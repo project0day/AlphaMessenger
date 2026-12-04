@@ -73,6 +73,7 @@ interface CoreEvent {
     MediaProgress(string op_id, u64 downloaded, u64 total, boolean terminal);
     ChatState(string chat_id, string sender_id, string state);
     DeliveryUpdate(string message_id, string status);
+    MessageReceived(string chat_id, string message_json);
 };
 
 callback interface AlphaMessengerCallback {
@@ -441,6 +442,10 @@ interface AlphaMessengerCore {
     sequence<MessageInfo> chat_media(string chat_id, sequence<string> kinds, u32 limit, u32 offset);
     [Throws=MessengerError]
     sequence<MessageInfo> messages_by_ids(sequence<string> ids);
+    [Throws=MessengerError]
+    sequence<string> reaction_tags(string chat_id);
+    [Throws=MessengerError]
+    sequence<MessageInfo> tagged_messages(string chat_id, string emoji, u32 limit, u32 offset);
 
     // Messaging
     [Throws=MessengerError]
@@ -468,6 +473,9 @@ interface AlphaMessengerCore {
     string send_reaction(string chat_id, string target_id, string emoji, boolean remove);
     [Throws=MessengerError]
     string send_delete(string chat_id, string target_id);
+    // Delete for everyone all my messages in a chat; returns how many.
+    [Throws=MessengerError]
+    u32 delete_my_messages(string chat_id);
     [Throws=MessengerError]
     void delete_message_local(string message_id);
     [Throws=MessengerError]

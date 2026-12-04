@@ -894,6 +894,15 @@ Nostr se usa como transporte.</string>
     <string name="chat_mute">Silenciar notificaciones</string>
     <string name="chat_scroll_to_top">Ir al principio</string>
     <string name="chat_clear_history">Borrar el historial</string>
+    <string name="chat_delete_mine">Eliminar todos mis mensajes</string>
+    <string name="chat_delete_mine_body">Todos los mensajes que enviaste en este grupo se eliminarán para todos los miembros. Esta acción no se puede deshacer.</string>
+    <string name="chat_delete_mine_none">No tienes mensajes en este grupo.</string>
+    <string name="chat_delete_mine_failed">No se pudieron eliminar tus mensajes.</string>
+    <plurals name="chat_delete_mine_done">
+        <item quantity="one">%1$d mensaje eliminado</item>
+        <item quantity="many">%1$d mensajes eliminados</item>
+        <item quantity="other">%1$d mensajes eliminados</item>
+    </plurals>
     <string name="chat_delete_chat">Eliminar el chat</string>
     <string name="chat_viewonce_viewed">Visto</string>
     <string name="chat_viewonce_open">Vista única</string>
@@ -926,6 +935,11 @@ Nostr se usa como transporte.</string>
     <string name="chat_cancel_send">Cancelar el envío</string>
     <string name="chat_save_to_saved">Guardar en Mensajes guardados</string>
     <string name="chat_save_to_gallery">Guardar en la galería</string>
+    <string name="msg_filter_title">Filtro de mensajes</string>
+    <string name="msg_filter_words">Ocultar mensajes con estas palabras</string>
+    <string name="msg_filter_hint">Separadas por comas. Funciona en grupos y canales; sus propios mensajes nunca se ocultan.</string>
+    <string name="chat_copy_photo">Copiar foto</string>
+    <string name="chat_photo_copied">Foto copiada</string>
     <string name="chat_select">Seleccionar</string>
     <string name="chat_select_text">Seleccionar texto</string>
     <string name="chat_reply_quote">Responder</string>
@@ -1032,7 +1046,6 @@ Nostr se usa como transporte.</string>
     <string name="chat_error_invite">Error al invitar: %1$s</string>
     <string name="chat_error_remove_member">Error al eliminar: %1$s</string>
     <string name="chat_error_leave">Error al salir: %1$s</string>
-    <string name="chat_error_clear_chat">Error al limpiar el chat: %1$s</string>
     <string name="media_document">Documento</string>
     <string name="media_downloaded">Descargado</string>
     <string name="common_open">Abrir</string>
@@ -1488,6 +1501,8 @@ Nostr se usa como transporte.</string>
     <string name="group_delete_confirm_text">El grupo se eliminará para todos los miembros. No se puede deshacer.</string>
     <string name="group_add_members">Añadir miembros</string>
     <string name="group_action_add">Añadir</string>
+    <string name="group_action_invite">Invitar</string>
+    <string name="group_leave_row">Salir del grupo</string>
     <string name="group_action_link">Enlace</string>
     <string name="group_chat_open">Abierto</string>
     <string name="group_perm_all">Todos los miembros</string>
@@ -2093,9 +2108,9 @@ Nostr se usa como transporte.</string>
     <!-- Own themes -->
     <string name="theme_custom_section">Mis temas</string>
     <string name="theme_custom_new">Propio</string>
-    <string name="theme_custom_hint">Toca tu tema otra vez para cambiarlo; mantén pulsado para eliminarlo</string>
+    <string name="theme_custom_hint">Toca un tema para probarlo; mantén pulsado el tuyo para eliminarlo</string>
     <string name="theme_editor_title">Tema propio</string>
-    <string name="theme_editor_presets">Puntos de partida</string>
+    <string name="theme_editor_presets">Colección</string>
     <string name="theme_editor_base">Base</string>
     <string name="theme_base_dark">Oscuro</string>
     <string name="theme_base_light">Claro</string>
@@ -2129,8 +2144,8 @@ Nostr se usa como transporte.</string>
     <string name="theme_preset_lavender">Lavanda</string>
     <string name="theme_preset_sand">Arena</string>
     <!-- Chat looks -->
-    <string name="look_menu">Tema del chat</string>
-    <string name="look_title_mine">Tema del chat</string>
+    <string name="look_menu">Fondo del chat</string>
+    <string name="look_title_mine">Fondo del chat</string>
     <string name="look_title_channel">Aspecto del canal</string>
     <string name="look_title_group">Aspecto del grupo</string>
     <string name="look_admin_row">Aspecto</string>
@@ -2259,6 +2274,10 @@ Nostr se usa como transporte.</string>
     <string name="owner_delete_body_group">«%1$s» se eliminará para todos los miembros. Para cederlo, abre la información del grupo.</string>
     <string name="music_shuffle">Aleatorio</string>
     <string name="music_repeat">Repetir</string>
+    <string name="music_sleep">Temporizador</string>
+    <string name="music_sleep_off">No</string>
+    <string name="music_sleep_min">%1$d min</string>
+    <string name="music_sleep_left">Se detiene en %1$s</string>
     <string name="history_newcomers">Historial para nuevos</string>
     <string name="history_newcomers_group_hint">Los nuevos miembros verán los últimos 100 mensajes</string>
     <string name="history_newcomers_channel_hint">Los nuevos suscriptores verán las últimas 100 publicaciones con comentarios</string>
@@ -2974,4 +2993,11 @@ Nostr se usa como transporte.</string>
     <string name="profile_action_qr">Código QR</string>
     <string name="verify_state_verified">Verificado</string>
     <string name="verify_state_unverified">Sin verificar</string>
+    <string name="common_apply">Aplicar</string>
+    <string name="wp_photo_title">Foto de fondo</string>
+    <string name="wp_dim">Oscurecer</string>
+    <string name="wp_blur">Desenfoque</string>
+    <string name="wp_photo_tune">Oscurecer y desenfocar</string>
+    <string name="theme_preview_chat">Chat</string>
+    <string name="theme_preview_home">Inicio</string>
 </resources>

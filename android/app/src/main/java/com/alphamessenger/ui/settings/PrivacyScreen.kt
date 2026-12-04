@@ -215,6 +215,8 @@ fun PrivacyScreen(
             )
         }
 
+        com.alphamessenger.ui.chat.MessageFilterSetting()
+
         // --- Blocked ---
         OptionSection(stringResource(R.string.privacy_blocked_title))
         OptionGroup {

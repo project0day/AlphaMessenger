@@ -48,17 +48,22 @@ import com.alphamessenger.ui.theme.AlphaTheme
  * separators. No glass, colours only from the theme.
  */
 
-/** The page: solid top bar (back + title + optional actions) and scrolling content. */
+/**
+ * The page: solid top bar (back + title + optional actions) and scrolling content.
+ * [pinned] stays under the bar while the content scrolls (e.g. a live preview).
+ */
 @Composable
 fun OptionScreen(
     title: String,
     onBack: () -> Unit,
     actions: @Composable () -> Unit = {},
+    pinned: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val cs = AlphaTheme.colorScheme
     Column(Modifier.fillMaxSize().then(Modifier.themeBackground(cs))) {
         OptionTopBar(title, onBack, actions)
+        if (pinned != null) Column(Modifier.padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 8.dp)) { pinned() }
         Column(
             Modifier
                 .weight(1f)

@@ -102,37 +102,18 @@ fun CustomThemeEditor(
     val scheme = remember(t) { t.scheme() }
     val defaultName = stringResource(R.string.theme_my_default_name)
 
-    OptionScreen(title = stringResource(R.string.theme_editor_title), onBack = onBack) {
-        Spacer(Modifier.height(8.dp))
-        LiveChatPreview(scheme = scheme, wallpaper = wallpaper, msgFontFactor = msgFontFactor)
-        if (t.readability().first < 3f) {
-            Spacer(Modifier.height(8.dp))
-            Text(stringResource(R.string.theme_editor_bad_out), color = colors.warning, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
-        }
-
-        // Ready starting points.
-        OptionSection(stringResource(R.string.theme_editor_presets))
-        val presetLabels = CustomTheme.PRESETS.map { presetName(it) }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            CustomTheme.PRESETS.forEach { p ->
-                val label = presetName(p)
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(72.dp).clickable {
-                    t = p.copy(id = t.id, name = t.name)
-                    if (name.isBlank() || name in presetLabels || name == defaultName) name = label
-                }) {
-                    Box(
-                        Modifier.size(72.dp, 44.dp).clip(RoundedCornerShape(14.dp))
-                            .background(p.scheme().bgPrimary)
-                            .padding(8.dp),
-                        contentAlignment = Alignment.BottomEnd,
-                    ) {
-                        Box(Modifier.size(34.dp, 14.dp).clip(RoundedCornerShape(7.dp)).background(Brush.linearGradient(listOf(p.out1, if (p.gradient) p.out2 else p.out1))))
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(label, color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+    OptionScreen(
+        title = stringResource(R.string.theme_editor_title),
+        onBack = onBack,
+        // The preview stays in view while the options below change it.
+        pinned = {
+            LiveChatPreview(scheme = scheme, wallpaper = wallpaper, msgFontFactor = msgFontFactor, chatHeight = 150.dp)
+            if (t.readability().first < 3f) {
+                Spacer(Modifier.height(6.dp))
+                Text(stringResource(R.string.theme_editor_bad_out), color = colors.warning, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
             }
-        }
+        },
+    ) {
 
         OptionSection(stringResource(R.string.theme_editor_base))
         OptionGroup {
@@ -297,45 +278,18 @@ private fun ColorPickerDialog(initial: Color, onDismiss: () -> Unit, onPick: (Co
     // A typed code is kept exactly; moving a slider goes back to the sliders' colour.
     var exact by remember { mutableStateOf<Color?>(null) }
     val c = exact ?: Color(android.graphics.Color.HSVToColor(floatArrayOf(h, s, v)))
-    // Typed code, e.g. #212121: follows the sliders, and a full code moves them.
-    var hex by remember { mutableStateOf("#%06X".format(c.toArgb() and 0xFFFFFF)) }
-    androidx.compose.runtime.LaunchedEffect(c) {
-        val shown = "#%06X".format(c.toArgb() and 0xFFFFFF)
-        if (hex.length == 7 && !hex.equals(shown, ignoreCase = true)) hex = shown
-    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.bgSecondary,
         title = { Text(stringResource(R.string.theme_pick_color), color = colors.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(14.dp)).background(c), contentAlignment = Alignment.Center) {
-                    androidx.compose.foundation.text.BasicTextField(
-                        value = hex,
-                        onValueChange = { raw ->
-                            val digits = raw.removePrefix("#").filter { it.isDigit() || it.uppercaseChar() in 'A'..'F' }.take(6).uppercase()
-                            hex = "#" + digits
-                            if (digits.length == 6) {
-                                val out = FloatArray(3)
-                                android.graphics.Color.colorToHSV(digits.toInt(16) or 0xFF000000.toInt(), out)
-                                h = out[0]; s = out[1]; v = out[2]
-                                exact = Color(digits.toInt(16) or 0xFF000000.toInt())
-                            }
-                        },
-                        singleLine = true,
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters,
-                            autoCorrect = false,
-                        ),
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            color = com.alphamessenger.ui.theme.readableOn(c), fontWeight = FontWeight.SemiBold,
-                            fontSize = 18.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        ),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(com.alphamessenger.ui.theme.readableOn(c)),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Text(stringResource(R.string.theme_hex_hint), color = colors.textMuted, fontSize = 11.sp)
+                HexColorField(c, onColor = { typed ->
+                    val out = FloatArray(3)
+                    android.graphics.Color.colorToHSV(typed.toArgb(), out)
+                    h = out[0]; s = out[1]; v = out[2]
+                    exact = typed
+                })
                 GradientSlider(stringResource(R.string.theme_hue), h / 360f, (0..6).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it * 60f, 1f, 1f))) }) { h = it * 360f; exact = null }
                 GradientSlider(stringResource(R.string.theme_sat), s,
                     listOf(Color(android.graphics.Color.HSVToColor(floatArrayOf(h, 0f, v))), Color(android.graphics.Color.HSVToColor(floatArrayOf(h, 1f, v))))) { s = it; exact = null }
@@ -346,6 +300,50 @@ private fun ColorPickerDialog(initial: Color, onDismiss: () -> Unit, onPick: (Co
         confirmButton = { TextButton(onClick = { onPick(c) }) { Text(stringResource(R.string.common_done), color = colors.accent) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel), color = colors.textMuted) } },
     )
+}
+
+private fun hexOf(c: Color) = "#%06X".format(c.toArgb() and 0xFFFFFF)
+
+/**
+ * The colour shown large with its code, e.g. #212121, typed in place. The code
+ * follows [color]; a full code typed reports the exact colour through [onColor].
+ */
+@Composable
+internal fun HexColorField(color: Color, onColor: (Color) -> Unit, modifier: Modifier = Modifier) {
+    val colors = AlphaTheme.colorScheme
+    var hex by remember { mutableStateOf(hexOf(color)) }
+    androidx.compose.runtime.LaunchedEffect(color) {
+        if (!hex.equals(hexOf(color), ignoreCase = true)) hex = hexOf(color)
+    }
+    val ink = com.alphamessenger.ui.theme.readableOn(color)
+    Column(modifier) {
+        Box(
+            Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(14.dp)).background(color)
+                .border(1.dp, colors.alphaBorder, RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = hex,
+                onValueChange = { raw ->
+                    val digits = raw.removePrefix("#").filter { it.isDigit() || it.uppercaseChar() in 'A'..'F' }.take(6).uppercase()
+                    hex = "#$digits"
+                    if (digits.length == 6) onColor(Color(digits.toInt(16) or 0xFF000000.toInt()))
+                },
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters,
+                    autoCorrect = false,
+                ),
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    color = ink, fontWeight = FontWeight.SemiBold,
+                    fontSize = 18.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                ),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(ink),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Text(stringResource(R.string.theme_hex_hint), color = colors.textMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+    }
 }
 
 /** A slider whose track is the range it chooses from. */

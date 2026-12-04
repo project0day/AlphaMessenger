@@ -168,7 +168,8 @@ fn read_top_level(f: &mut std::fs::File, file_len: u64) -> std::io::Result<Optio
         } else {
             (8u64, size32)
         };
-        if size < header_len || pos + size > file_len {
+        // A size from the file: never trusted to fit, nor to add up without overflow.
+        if size < header_len || pos.checked_add(size).map_or(true, |end| end > file_len) {
             return Ok(None);
         }
         atoms.push(Atom {
@@ -208,14 +209,14 @@ fn parse_top_level(data: &[u8]) -> Option<Vec<Atom>> {
             if pos + 16 > data.len() {
                 return None;
             }
-            (16usize, be_u64(data, pos + 8)? as usize)
+            (16usize, usize::try_from(be_u64(data, pos + 8)?).ok()?)
         } else if size32 == 0 {
             // Extends to end of file.
             (8usize, data.len() - pos)
         } else {
             (8usize, size32)
         };
-        if size < header_len || pos + size > data.len() {
+        if size < header_len || pos.checked_add(size).map_or(true, |end| end > data.len()) {
             return None;
         }
         atoms.push(Atom { kind, start: pos, size, header_len });
@@ -242,13 +243,13 @@ fn patch_chunk_offsets(buf: &mut [u8], delta: u64) {
             if pos + 16 > buf.len() {
                 break;
             }
-            (16usize, be_u64(buf, pos + 8).unwrap_or(0) as usize)
+            (16usize, be_u64(buf, pos + 8).and_then(|v| usize::try_from(v).ok()).unwrap_or(0))
         } else if size32 == 0 {
             (8usize, buf.len() - pos)
         } else {
             (8usize, size32)
         };
-        if size < header_len || pos + size > buf.len() {
+        if size < header_len || pos.checked_add(size).map_or(true, |end| end > buf.len()) {
             break;
         }
         let body = pos + header_len..pos + size;
@@ -329,6 +330,18 @@ mod tests {
         data.extend(boxed(b"moov", b"\x00\x00\x00\x00")); // moov before mdat
         data.extend(boxed(b"mdat", b"rawmediabytes"));
         assert!(to_faststart(&data).is_none());
+    }
+
+    #[test]
+    fn huge_box_size_is_refused_not_overflowed() {
+        let mut data = boxed(b"ftyp", b"isom");
+        data.extend_from_slice(&1u32.to_be_bytes());
+        data.extend_from_slice(b"mdat");
+        data.extend_from_slice(&u64::MAX.to_be_bytes());
+        assert!(to_faststart(&data).is_none());
+        let mut moov = boxed(b"moov", &[0u8; 8]);
+        moov[8..12].copy_from_slice(&1u32.to_be_bytes());
+        patch_chunk_offsets(&mut moov[8..], 1);
     }
 
     #[test]

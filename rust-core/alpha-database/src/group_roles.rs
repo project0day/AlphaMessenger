@@ -339,7 +339,7 @@ pub fn set_channel_cfg(conn: &Connection, chat_id: &str, cfg: &serde_json::Value
     let closed: Vec<String> = cfg.get("closed").and_then(|x| x.as_array()).map(|a| a.iter()
         .filter_map(|v| v.as_str().filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_string))
         .take(500).collect()).unwrap_or_default();
-    let clean = serde_json::json!({
+    let mut clean = serde_json::json!({
         "on": cfg.get("on").and_then(|x| x.as_bool()).unwrap_or(false),
         "comments": cfg.get("comments").and_then(|x| x.as_bool()).unwrap_or(true),
         "protect": cfg.get("protect").and_then(|x| x.as_bool()).unwrap_or(false),
@@ -352,7 +352,13 @@ pub fn set_channel_cfg(conn: &Connection, chat_id: &str, cfg: &serde_json::Value
         "allow": allow,
         // Posts whose comments are closed (the switch above is the default).
         "closed": closed,
+        "calls": cfg.get("calls").and_then(|x| x.as_bool()).unwrap_or(true),
+        "video_calls": cfg.get("video_calls").and_then(|x| x.as_bool()).unwrap_or(true),
     });
+    // Absent = the kind's default (channels yes, groups no), so it is kept only when set.
+    if let Some(h) = cfg.get("history").and_then(|x| x.as_bool()) {
+        clean["history"] = serde_json::Value::Bool(h);
+    }
     let _ = KeyValueRepo::set(conn, &format!("channel_cfg:{}", chat_id), &clean.to_string());
 }
 

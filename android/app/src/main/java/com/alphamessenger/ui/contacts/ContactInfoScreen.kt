@@ -2,6 +2,9 @@
 
 package com.alphamessenger.ui.contacts
 
+import com.alphamessenger.ui.components.RoundAction
+import com.alphamessenger.ui.components.RoundActionSpec
+import com.alphamessenger.ui.components.RoundActionsRow
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.overscroll
 import androidx.compose.ui.draw.clipToBounds
@@ -91,6 +94,8 @@ import com.alphamessenger.ui.theme.AlphaTheme
 @Composable
 fun ContactInfoScreen(
     state: ContactInfoUiState,
+    /** Opened from a group sheet's Invite: the contact picker is up at once. */
+    openInvite: Boolean = false,
     onBack: () -> Unit,
     onVerify: () -> Unit,
     onLeaveGroup: () -> Unit,
@@ -137,7 +142,7 @@ fun ContactInfoScreen(
         )
     }
     var showTransferLeave by remember { mutableStateOf(false) }
-    var showInvite by remember { mutableStateOf(false) }
+    var showInvite by remember { mutableStateOf(openInvite) }
     var groupTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Members, 1 = Shared media
     var inviting by remember { mutableStateOf(false) }
 
@@ -1186,60 +1191,6 @@ private fun ActionsRow(
     }
     RoundActionsRow(buttons.size) { width ->
         buttons.forEach { RoundAction(it, colors, width, onPhoto) }
-    }
-}
-
-private class RoundActionSpec(
-    val icon: ImageVector,
-    val label: String,
-    val onClick: () -> Unit,
-    val tint: Color? = null,
-)
-
-/**
- * A round action drawn from the theme alone (its surface colour, no border), so
- * every theme, made by hand or by a bot, gets fitting ones. Over an open photo it
- * turns to the photo's mist. Only the circle lights up on a press.
- */
-@Composable
-private fun RoundAction(
-    spec: RoundActionSpec,
-    colors: AlphaColorScheme,
-    width: androidx.compose.ui.unit.Dp,
-    onPhoto: () -> Float = { 0f },
-) {
-    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val p = onPhoto()
-    val ink = androidx.compose.ui.graphics.lerp(spec.tint ?: colors.textPrimary, Color.White, p)
-    Column(
-        Modifier.width(width)
-            .clickable(interactionSource = press, indication = null, onClick = spec.onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier.size(ROUND_ACTION_SIZE).clip(CircleShape)
-                .background(androidx.compose.ui.graphics.lerp(colors.bgSecondary, Color.Black.copy(alpha = 0.32f), p))
-                .indication(press, androidx.compose.foundation.LocalIndication.current),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(spec.icon, null, tint = ink, modifier = Modifier.size(26.dp))
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(spec.label, color = ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
-    }
-}
-
-private val ROUND_ACTION_SIZE = 60.dp
-/** One round action's room at most; with five on a narrow phone they share the width. */
-private val ROUND_ACTION_ROOM = 84.dp
-
-/** The round actions, side by side in the middle. */
-@Composable
-private fun RoundActionsRow(count: Int, content: @Composable (androidx.compose.ui.unit.Dp) -> Unit) {
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        val width = minOf(ROUND_ACTION_ROOM, maxWidth / count.coerceAtLeast(1))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { content(width) }
     }
 }
 

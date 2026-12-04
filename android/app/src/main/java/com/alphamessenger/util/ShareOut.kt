@@ -54,6 +54,15 @@ object ShareOut {
         return true
     }
 
+    /** Puts a photo on the clipboard as an image other apps can paste. */
+    suspend fun copyImage(ctx: Context, item: Item): Boolean {
+        val file = namedCopy(ctx, item) ?: return false
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newUri(ctx.contentResolver, file.name, uri))
+        return true
+    }
+
     /** One properly named copy (for "Open with…"), or null. */
     suspend fun namedCopy(ctx: Context, item: Item): File? =
         withContext(Dispatchers.IO) { prepare(ctx, listOf(item)).firstOrNull() }

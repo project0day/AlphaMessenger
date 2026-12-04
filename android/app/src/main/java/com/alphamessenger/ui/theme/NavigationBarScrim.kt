@@ -18,21 +18,23 @@ import androidx.compose.ui.unit.dp
  * window ([SystemBars]); here the app draws the screen's own colour, fading in from a
  * tenth a third above the bar to full near the bottom. Content scrolls under it and
  * fades out, and every screen meets the bar without a seam. A gesture bar is too thin
- * to need it.
+ * to need it. [color] is read while drawing, so a screen's request made in its first
+ * composition is already in its first frame.
  */
 @Composable
-internal fun NavigationBarScrim(base: Color, modifier: Modifier = Modifier) {
-    val color = if (SystemBars.fullscreenOverlay) Color.Transparent else SystemBars.navColor ?: base
+internal fun NavigationBarScrim(color: () -> Color, modifier: Modifier = Modifier) {
     val bar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    if (color.alpha == 0f || bar < MIN_BUTTON_BAR) return
+    if (bar < MIN_BUTTON_BAR) return
     Spacer(
         modifier.drawBehind {
+            val c = if (SystemBars.fullscreenOverlay) Color.Transparent else color()
+            if (c.alpha == 0f) return@drawBehind
             val height = bar.toPx() * 1.33f
             val top = size.height - height
             drawRect(
                 Brush.verticalGradient(
-                    0f to color.copy(alpha = color.alpha * 0.1f),
-                    0.88f to color,
+                    0f to c.copy(alpha = c.alpha * 0.1f),
+                    0.88f to c,
                     startY = top,
                     endY = size.height,
                 ),

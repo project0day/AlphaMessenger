@@ -904,6 +904,16 @@ Nostr используется как транспорт.</string>
     <string name="chat_mute">Выключить уведомления</string>
     <string name="chat_scroll_to_top">В начало</string>
     <string name="chat_clear_history">Очистить историю</string>
+    <string name="chat_delete_mine">Удалить все мои сообщения</string>
+    <string name="chat_delete_mine_body">Все сообщения, которые вы отправили в эту группу, будут удалены у всех участников. Это действие нельзя отменить.</string>
+    <string name="chat_delete_mine_none">В этой группе нет ваших сообщений.</string>
+    <string name="chat_delete_mine_failed">Не удалось удалить ваши сообщения.</string>
+    <plurals name="chat_delete_mine_done">
+        <item quantity="one">Удалено %1$d сообщение</item>
+        <item quantity="few">Удалено %1$d сообщения</item>
+        <item quantity="many">Удалено %1$d сообщений</item>
+        <item quantity="other">Удалено %1$d сообщения</item>
+    </plurals>
     <string name="chat_delete_chat">Удалить чат</string>
     <string name="chat_viewonce_viewed">Просмотрено</string>
     <string name="chat_viewonce_open">Разовый просмотр</string>
@@ -936,6 +946,11 @@ Nostr используется как транспорт.</string>
     <string name="chat_cancel_send">Отменить отправку</string>
     <string name="chat_save_to_saved">В Избранное</string>
     <string name="chat_save_to_gallery">Сохранить в галерею</string>
+    <string name="msg_filter_title">Фильтр сообщений</string>
+    <string name="msg_filter_words">Скрывать сообщения со словами</string>
+    <string name="msg_filter_hint">Через запятую. Работает в группах и каналах, ваши сообщения не скрываются.</string>
+    <string name="chat_copy_photo">Копировать фото</string>
+    <string name="chat_photo_copied">Фото скопировано</string>
     <string name="chat_select">Выделить</string>
     <string name="chat_select_text">Выделить текст</string>
     <string name="chat_reply_quote">Ответить</string>
@@ -1048,7 +1063,6 @@ Nostr используется как транспорт.</string>
     <string name="chat_error_invite">Не удалось пригласить: %1$s</string>
     <string name="chat_error_remove_member">Ошибка удаления: %1$s</string>
     <string name="chat_error_leave">Ошибка выхода: %1$s</string>
-    <string name="chat_error_clear_chat">Ошибка очистки чата: %1$s</string>
     <string name="media_document">Документ</string>
     <string name="media_downloaded">Загружено</string>
     <string name="common_open">Открыть</string>
@@ -1508,6 +1522,8 @@ Nostr используется как транспорт.</string>
     <string name="group_delete_confirm_text">Группа будет удалена у всех участников. Это нельзя отменить.</string>
     <string name="group_add_members">Добавить участников</string>
     <string name="group_action_add">Добавить</string>
+    <string name="group_action_invite">Пригласить</string>
+    <string name="group_leave_row">Покинуть группу</string>
     <string name="group_action_link">Ссылка</string>
     <string name="group_chat_open">Открыт</string>
     <string name="group_perm_all">Все участники</string>
@@ -2123,9 +2139,9 @@ Nostr используется как транспорт.</string>
     <!-- Own themes -->
     <string name="theme_custom_section">Свои темы</string>
     <string name="theme_custom_new">Своя</string>
-    <string name="theme_custom_hint">Нажмите на свою тему ещё раз, чтобы изменить её; удерживайте, чтобы удалить</string>
+    <string name="theme_custom_hint">Нажмите на тему, чтобы примерить её; удерживайте свою, чтобы удалить</string>
     <string name="theme_editor_title">Своя тема</string>
-    <string name="theme_editor_presets">Подборки</string>
+    <string name="theme_editor_presets">Подборка</string>
     <string name="theme_editor_base">Основа</string>
     <string name="theme_base_dark">Тёмная</string>
     <string name="theme_base_light">Светлая</string>
@@ -2159,8 +2175,8 @@ Nostr используется как транспорт.</string>
     <string name="theme_preset_lavender">Лаванда</string>
     <string name="theme_preset_sand">Песок</string>
     <!-- Chat looks -->
-    <string name="look_menu">Тема чата</string>
-    <string name="look_title_mine">Тема чата</string>
+    <string name="look_menu">Фон чата</string>
+    <string name="look_title_mine">Фон чата</string>
     <string name="look_title_channel">Оформление канала</string>
     <string name="look_title_group">Оформление группы</string>
     <string name="look_admin_row">Оформление</string>
@@ -2299,6 +2315,10 @@ Nostr используется как транспорт.</string>
     <string name="owner_delete_body_group">Группа «%1$s» будет удалена у всех участников. Чтобы передать владение, откройте информацию о группе.</string>
     <string name="music_shuffle">Перемешать</string>
     <string name="music_repeat">Повтор</string>
+    <string name="music_sleep">Таймер сна</string>
+    <string name="music_sleep_off">Выкл.</string>
+    <string name="music_sleep_min">%1$d мин</string>
+    <string name="music_sleep_left">Остановится через %1$s</string>
     <string name="history_newcomers">История для новых</string>
     <string name="history_newcomers_group_hint">Новые участники увидят последние 100 сообщений</string>
     <string name="history_newcomers_channel_hint">Новые подписчики увидят последние 100 постов с комментариями</string>
@@ -3018,4 +3038,11 @@ Nostr используется как транспорт.</string>
     <string name="profile_action_qr">QR-код</string>
     <string name="verify_state_verified">Проверен</string>
     <string name="verify_state_unverified">Не проверен</string>
+    <string name="common_apply">Применить</string>
+    <string name="wp_photo_title">Фото на фоне</string>
+    <string name="wp_dim">Затемнение</string>
+    <string name="wp_blur">Размытие</string>
+    <string name="wp_photo_tune">Затемнение и размытие</string>
+    <string name="theme_preview_chat">Чат</string>
+    <string name="theme_preview_home">Главный экран</string>
 </resources>

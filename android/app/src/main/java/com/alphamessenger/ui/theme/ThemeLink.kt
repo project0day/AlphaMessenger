@@ -41,8 +41,10 @@ object ThemeUi {
     fun open(link: String) { request = link }
 }
 
-/** Shows a shared theme (its look on a chat preview) with "Apply". */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+/**
+ * Shows a shared theme over the whole screen: a chat and the main screen in it,
+ * then Apply or Cancel.
+ */
 @Composable
 fun ThemeLinkHost() {
     val link = ThemeUi.request ?: return
@@ -51,51 +53,51 @@ fun ThemeLinkHost() {
     val wallpaper by vm.chatWallpaper.collectAsState()
     val theme = remember(link) { CustomTheme.fromLink(link) }
     val colors = AlphaTheme.colorScheme
-    com.alphamessenger.ui.components.AlphaSheet(onDismissRequest = { ThemeUi.request = null }) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-            Text(
-                theme?.name ?: stringResource(R.string.theme_link_bad),
-                color = colors.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier.padding(vertical = 8.dp),
-            )
-            if (theme != null) {
-                val scheme = remember(theme) { theme.scheme() }
-                // The theme's own pattern, when it brings one, instead of the background set now.
-                val shown = theme.pattern?.let { ChatWallpaper.Pattern(it.id(), it) } ?: wallpaper
-                com.alphamessenger.ui.settings.LiveChatPreview(scheme = scheme, wallpaper = shown, msgFontFactor = 1f)
+    if (theme == null) {
+        androidx.compose.runtime.LaunchedEffect(link) {
+            android.widget.Toast.makeText(ctx, ctx.getString(R.string.theme_link_bad), android.widget.Toast.LENGTH_SHORT).show()
+            ThemeUi.request = null
+        }
+        return
+    }
+    val scheme = remember(theme) { theme.scheme() }
+    // The theme's own pattern, when it brings one, instead of the background set now.
+    val shown = theme.pattern?.let { ChatWallpaper.Pattern(it.id(), it) } ?: wallpaper
+    com.alphamessenger.ui.settings.ThemeLinkPreview(
+        name = theme.name.ifBlank { stringResource(R.string.theme_card_title) },
+        scheme = scheme,
+        wallpaper = shown,
+        onCancel = { ThemeUi.request = null },
+        onApply = {
+            vm.saveCustomTheme(theme)
+            theme.pattern?.let { p -> PatternStore.save(ctx, p); vm.setChatWallpaper(ChatWallpaper.Pattern(p.id(), p)) }
+            android.widget.Toast.makeText(ctx, ctx.getString(R.string.theme_applied), android.widget.Toast.LENGTH_SHORT).show()
+            ThemeUi.request = null
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            // The channel's owner can put the theme into Alpha's channel for everyone.
+            if (com.alphamessenger.ui.feed.FeedStore.isOwner) {
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                var sending by remember { mutableStateOf(false) }
+                val inChannel = com.alphamessenger.ui.feed.ThemeCatalog.has(link)
                 Box(
-                    Modifier.fillMaxWidth().padding(top = 14.dp).height(52.dp).clip(RoundedCornerShape(16.dp)).background(scheme.accent)
-                        .clickable {
-                            vm.saveCustomTheme(theme)
-                            theme.pattern?.let { p -> PatternStore.save(ctx, p); vm.setChatWallpaper(ChatWallpaper.Pattern(p.id(), p)) }
-                            android.widget.Toast.makeText(ctx, ctx.getString(R.string.theme_applied), android.widget.Toast.LENGTH_SHORT).show()
-                            ThemeUi.request = null
+                    Modifier.fillMaxWidth().padding(top = 8.dp).height(46.dp).clip(RoundedCornerShape(16.dp)).background(colors.bgTertiary)
+                        .clickable(enabled = !sending && !inChannel) {
+                            val repo = com.alphamessenger.ui.emoji.AnimatedEmoji.repo ?: return@clickable
+                            val key = com.alphamessenger.ui.feed.FeedStore.ownerKey(ctx) ?: return@clickable
+                            sending = true
+                            scope.launch {
+                                val ok = com.alphamessenger.ui.feed.ThemeCatalog.add(ctx, repo, key, link, theme.name)
+                                sending = false
+                                android.widget.Toast.makeText(ctx, ctx.getString(if (ok) R.string.theme_to_channel_done else R.string.feed_publish_failed),
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         },
                     contentAlignment = Alignment.Center,
-                ) { Text(stringResource(R.string.theme_link_apply), color = readableOn(scheme.accent), fontWeight = FontWeight.Bold, fontSize = 16.sp) }
-                // The channel's owner can put the theme into Alpha's channel for everyone.
-                if (com.alphamessenger.ui.feed.FeedStore.isOwner) {
-                    val scope = androidx.compose.runtime.rememberCoroutineScope()
-                    var sending by remember { mutableStateOf(false) }
-                    val inChannel = com.alphamessenger.ui.feed.ThemeCatalog.has(link)
-                    Box(
-                        Modifier.fillMaxWidth().padding(top = 8.dp).height(46.dp).clip(RoundedCornerShape(16.dp)).background(colors.bgTertiary)
-                            .clickable(enabled = !sending && !inChannel) {
-                                val repo = com.alphamessenger.ui.emoji.AnimatedEmoji.repo ?: return@clickable
-                                val key = com.alphamessenger.ui.feed.FeedStore.ownerKey(ctx) ?: return@clickable
-                                sending = true
-                                scope.launch {
-                                    val ok = com.alphamessenger.ui.feed.ThemeCatalog.add(ctx, repo, key, link, theme.name)
-                                    sending = false
-                                    android.widget.Toast.makeText(ctx, ctx.getString(if (ok) R.string.theme_to_channel_done else R.string.feed_publish_failed),
-                                        android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(stringResource(when { inChannel -> R.string.theme_in_channel; sending -> R.string.theme_to_channel_sending; else -> R.string.theme_to_channel }),
-                            color = if (inChannel) colors.textMuted else colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    }
+                ) {
+                    Text(stringResource(when { inChannel -> R.string.theme_in_channel; sending -> R.string.theme_to_channel_sending; else -> R.string.theme_to_channel }),
+                        color = if (inChannel) colors.textMuted else colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 }
             }
         }

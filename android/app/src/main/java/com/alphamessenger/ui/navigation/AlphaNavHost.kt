@@ -11,6 +11,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import androidx.navigation.NavHostController
@@ -76,8 +78,8 @@ sealed class AlphaRoute(val route: String) {
         fun thread(chatId: String, postId: String, focusMessageId: String? = null) =
             "chat/$chatId?thread=$postId" + if (focusMessageId.isNullOrBlank()) "" else "&focus=$focusMessageId"
     }
-    object ContactInfo : AlphaRoute("contactinfo/{chatId}") {
-        fun create(chatId: String) = "contactinfo/$chatId"
+    object ContactInfo : AlphaRoute("contactinfo/{chatId}?invite={invite}") {
+        fun create(chatId: String, invite: Boolean = false) = "contactinfo/$chatId" + if (invite) "?invite=true" else ""
     }
     /** Stories: the player ("mine" or an author's chat id) and the editor. */
     object StoryView : AlphaRoute("story/view/{key}") {
@@ -129,17 +131,114 @@ sealed class AlphaRoute(val route: String) {
 // --- Animation constants ---
 
 /**
- * Screen open and close, as measured on the reference: about 190 ms, opening a touch
- * quicker. The chat's first frame takes ~50 ms to build, so the curve starts gently —
- * a fast start would spend its movement inside that frame and nothing would be seen.
+ * Screen open and close: a short shift with a fade. The new screen appears in [FADE_MS]
+ * after [FADE_DELAY_MS] while it covers ~90% of the shift; the rest is a soft settle.
+ * Played on the screen-transition clock ([ScreenClock]): real time, and the slow frames
+ * that build a screen never swallow the start of the curve.
  */
-private const val OPEN_MS = 180
-private const val CLOSE_MS = 200
-private val SCREEN_EASING = androidx.compose.animation.core.FastOutSlowInEasing
+private const val MOVE_MS = 450
+private const val FADE_MS = 110
+private const val FADE_DELAY_MS = 50
+private const val CLOSE_FADE_DELAY_MS = 35
+private const val SHIFT = 0.15f
+/** The screen underneath is darkened by 20% (it sits on black). */
+private const val UNDER_ALPHA = 0.8f
 
-/** The screen underneath: a third of the way to the left, darkened. */
-private const val UNDER_SHIFT = 0.3f
-private const val UNDER_ALPHA = 0.65f
+private val SCREEN_EASING = androidx.compose.animation.core.Easing(
+    android.view.animation.PathInterpolator(
+        android.graphics.Path().apply {
+            moveTo(0f, 0f)
+            cubicTo(0.05f, 0f, 0.133333f, 0.06f, 0.166666f, 0.4f)
+            cubicTo(0.208333f, 0.82f, 0.25f, 1f, 1f, 1f)
+        },
+    )::getInterpolation,
+)
+
+private fun <T> move(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+    ScreenClock(tween(MOVE_MS, easing = SCREEN_EASING))
+private fun <T> fade(delay: Int): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+    ScreenClock(tween(FADE_MS, delayMillis = delay, easing = androidx.compose.animation.core.LinearEasing))
+
+/**
+ * [spec] on the screen-transition clock, like the reference's own frame loop:
+ *  - real time: the system animator speed (a developer setting, often 0.3–0.5) would play
+ *    the fade in two or three frames; animations switched off (0) still end at once;
+ *  - frame-stepped: a frame moves the animation on by at most [MAX_STEP_NS] and a slow
+ *    first frame (the new screen being built) not at all, so no part of the curve is
+ *    skipped. The end is kept: by then the curve is in its flat tail, the catch-up unseen.
+ */
+private class ScreenClock<T>(
+    private val spec: androidx.compose.animation.core.DurationBasedAnimationSpec<T>,
+) : androidx.compose.animation.core.FiniteAnimationSpec<T> {
+    override fun <V : androidx.compose.animation.core.AnimationVector> vectorize(
+        converter: androidx.compose.animation.core.TwoWayConverter<T, V>,
+    ): androidx.compose.animation.core.VectorizedFiniteAnimationSpec<V> {
+        val inner = spec.vectorize(converter)
+        // The factor the animation system divides elapsed time by.
+        val scale = android.animation.ValueAnimator.getDurationScale()
+        return object : androidx.compose.animation.core.VectorizedFiniteAnimationSpec<V> {
+            private var wall = -1L
+            private var played = 0L
+
+            private fun step(playTimeNanos: Long): Long {
+                if (scale <= 0f) return Long.MAX_VALUE / 2
+                val real = (playTimeNanos * scale).toLong()
+                if (wall < 0L) {
+                    wall = real
+                    return 0L
+                }
+                if (real > wall) {
+                    val dt = real - wall
+                    played += when {
+                        played == 0L && dt > FIRST_SLOW_NS -> 0L
+                        dt > MAX_STEP_NS -> MAX_STEP_NS
+                        else -> dt
+                    }
+                    wall = real
+                }
+                return played
+            }
+
+            override fun getValueFromNanos(playTimeNanos: Long, initialValue: V, targetValue: V, initialVelocity: V): V =
+                inner.getValueFromNanos(step(playTimeNanos), initialValue, targetValue, initialVelocity)
+
+            override fun getVelocityFromNanos(playTimeNanos: Long, initialValue: V, targetValue: V, initialVelocity: V): V =
+                inner.getVelocityFromNanos(step(playTimeNanos), initialValue, targetValue, initialVelocity)
+
+            override fun getDurationNanos(initialValue: V, targetValue: V, initialVelocity: V): Long =
+                if (scale <= 0f) 0L else (inner.getDurationNanos(initialValue, targetValue, initialVelocity) / scale).toLong()
+        }
+    }
+}
+
+private const val MAX_STEP_NS = 18_000_000L
+private const val FIRST_SLOW_NS = 40_000_000L
+
+/** A destination whose strip under the navigation buttons moves with it ([ScreenWithNavScrim]). */
+private fun androidx.navigation.NavGraphBuilder.screen(
+    route: String,
+    arguments: List<androidx.navigation.NamedNavArgument> = emptyList(),
+    content: @Composable androidx.compose.animation.AnimatedContentScope.(androidx.navigation.NavBackStackEntry) -> Unit,
+) = composable(route, arguments) { entry ->
+    com.alphamessenger.ui.theme.ScreenWithNavScrim {
+        content(entry)
+        // A screen on its way out stays composed (and on top, when closing) until the
+        // transition ends, long after it faded: no touch may reach it, or a tap meant
+        // for the screen below acts on the invisible one (opens a photo over the list).
+        if (transition.targetState == androidx.compose.animation.EnterExitState.PostExit) {
+            androidx.compose.foundation.layout.Box(
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                .changes.forEach { it.consume() }
+                        }
+                    }
+                },
+            )
+        }
+    }
+}
 
 /** Pops back to the topmost entry [match] accepts; false when none is on the stack. */
 private fun NavHostController.returnTo(match: (androidx.navigation.NavBackStackEntry) -> Boolean): Boolean {
@@ -164,6 +263,29 @@ private fun NavHostController.openChat(chatId: String, focus: String? = null) {
 }
 
 /** The same for a chat's info page. */
+/**
+ * Another screen takes over: the keyboard goes down and the field leaves focus, or the
+ * IME stays bound to a field that is sliding away (and switches to its numbers row).
+ */
+@Composable
+private fun HideKeyboardOnScreenChange(navController: NavHostController) {
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    androidx.compose.runtime.DisposableEffect(navController) {
+        // Called at once with the screen already shown: that is not a change.
+        var first = true
+        val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, _, _ ->
+            if (!first) {
+                keyboard?.hide()
+                focus.clearFocus(force = true)
+            }
+            first = false
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
+}
+
 private fun NavHostController.openInfo(chatId: String) {
     val back = returnTo { it.destination.route == AlphaRoute.ContactInfo.route && it.arguments?.getString("chatId") == chatId }
     if (!back) navigate(AlphaRoute.ContactInfo.create(chatId))
@@ -178,6 +300,8 @@ fun AlphaNavHost(
     onOnboarded: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    com.alphamessenger.ui.theme.ScreensDrawNavScrim()
+    HideKeyboardOnScreenChange(navController)
     val swipe = remember { EdgeSwipeState() }
     // Pull from the left edge = back, on every screen that has one to go back to
     // (not the main list, the first-run flow or a story).
@@ -203,30 +327,32 @@ fun AlphaNavHost(
         modifier = modifier.background(androidx.compose.ui.graphics.Color.Black),
         // Stories open over the screen (fade + grow) and close by their own
         // animation (bars up / down); the screen under them does not move.
-        // Every other screen comes in from the right edge over the whole width while the
-        // one under it drifts a third to the left and darkens (it sits on black); closing
-        // plays it back — the edge swipe back, played the other way.
+        // Every other screen fades in over a short shift from the right while the one under
+        // it shifts left and darkens (it sits on black); closing plays it back. The edge
+        // swipe back follows the finger on its own.
         enterTransition = {
             if (targetState.destination.route == AlphaRoute.StoryView.route)
                 androidx.compose.animation.fadeIn(tween(160)) + androidx.compose.animation.scaleIn(tween(200), initialScale = 0.94f)
-            else androidx.compose.animation.slideInHorizontally(tween(OPEN_MS, easing = SCREEN_EASING)) { it }
+            else androidx.compose.animation.slideInHorizontally(move()) { (it * SHIFT).toInt() } +
+                androidx.compose.animation.fadeIn(fade(FADE_DELAY_MS))
         },
         exitTransition = {
             if (targetState.destination.route == AlphaRoute.StoryView.route) androidx.compose.animation.ExitTransition.KeepUntilTransitionsFinished
-            else androidx.compose.animation.slideOutHorizontally(tween(OPEN_MS, easing = SCREEN_EASING)) { -(it * UNDER_SHIFT).toInt() } +
-                androidx.compose.animation.fadeOut(tween(OPEN_MS, easing = SCREEN_EASING), targetAlpha = UNDER_ALPHA)
+            else androidx.compose.animation.slideOutHorizontally(move()) { -(it * SHIFT).toInt() } +
+                androidx.compose.animation.fadeOut(move(), targetAlpha = UNDER_ALPHA)
         },
         popEnterTransition = {
             if (initialState.destination.route == AlphaRoute.StoryView.route) androidx.compose.animation.EnterTransition.None
             // After a swipe the old screen already slid away and this one's picture
             // lies in place: the real one just takes its spot.
             else if (swipe.popping) androidx.compose.animation.EnterTransition.None
-            else androidx.compose.animation.slideInHorizontally(tween(CLOSE_MS, easing = SCREEN_EASING)) { -(it * UNDER_SHIFT).toInt() } +
-                androidx.compose.animation.fadeIn(tween(CLOSE_MS, easing = SCREEN_EASING), initialAlpha = UNDER_ALPHA)
+            else androidx.compose.animation.slideInHorizontally(move()) { -(it * SHIFT).toInt() } +
+                androidx.compose.animation.fadeIn(move(), initialAlpha = UNDER_ALPHA)
         },
         popExitTransition = {
             if (initialState.destination.route == AlphaRoute.StoryView.route || swipe.popping) androidx.compose.animation.ExitTransition.None
-            else androidx.compose.animation.slideOutHorizontally(tween(CLOSE_MS, easing = SCREEN_EASING)) { it }
+            else androidx.compose.animation.slideOutHorizontally(move()) { (it * SHIFT).toInt() } +
+                androidx.compose.animation.fadeOut(fade(CLOSE_FADE_DELAY_MS))
         }
     ) {
         // --- ONBOARDING FLOW ---
@@ -240,7 +366,7 @@ fun AlphaNavHost(
         // which stays alive in the back stack until the flow completes.
         // All sub-screens reach into that same entry.
 
-        composable(AlphaRoute.Onboarding.route) {
+        screen(AlphaRoute.Onboarding.route) {
             val viewModel: OnboardingViewModel = hiltViewModel()
             OnboardingScreen(
                 viewModel = viewModel,
@@ -254,7 +380,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.LinkPhone.route) {
+        screen(AlphaRoute.LinkPhone.route) {
             val viewModel: com.alphamessenger.ui.onboarding.LinkPhoneViewModel = hiltViewModel()
             com.alphamessenger.ui.onboarding.LinkPhoneScreen(
                 viewModel = viewModel,
@@ -264,7 +390,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.SeedBackup.route) {
+        screen(AlphaRoute.SeedBackup.route) {
             // Shared VM — scoped to the Onboarding entry. Captured once via
             // remember so a teardown recomposition never re-resolves a popped
             // route (which would crash). identityCreated / nsec survive nav.
@@ -281,7 +407,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.SeedVerify.route) {
+        screen(AlphaRoute.SeedVerify.route) {
             val onboardingEntry = remember { navController.getBackStackEntry(AlphaRoute.Onboarding.route) }
             val viewModel: OnboardingViewModel = hiltViewModel(onboardingEntry)
             com.alphamessenger.ui.onboarding.SeedVerifyScreen(
@@ -292,7 +418,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.RecoveryPassword.route) {
+        screen(AlphaRoute.RecoveryPassword.route) {
             // RecoveryPasswordViewModel is scoped to this route's own entry —
             // it owns transient password input, which must NOT outlive the
             // screen (it isn't part of the shared onboarding VM).
@@ -309,7 +435,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.ProfileSetup.route) {
+        screen(AlphaRoute.ProfileSetup.route) {
             val onboardingEntry = remember { navController.getBackStackEntry(AlphaRoute.Onboarding.route) }
             val viewModel: OnboardingViewModel = hiltViewModel(onboardingEntry)
             ProfileSetupScreen(
@@ -321,14 +447,14 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.Permissions.route) {
+        screen(AlphaRoute.Permissions.route) {
             PermissionsScreen(
                 onContinue = { navController.navigate(AlphaRoute.AppLockSetup.route) },
                 onBack = { navController.popBackStack() },
             )
         }
 
-        composable(AlphaRoute.AppLockSetup.route) {
+        screen(AlphaRoute.AppLockSetup.route) {
             // Capture the Onboarding entry ONCE (it's on the stack when this
             // screen is entered). Using remember avoids re-resolving it during
             // the exit-animation recomposition after we pop Onboarding on
@@ -354,7 +480,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.Restore.route) {
+        screen(AlphaRoute.Restore.route) {
             // RestoreViewModel is scoped to this route's own entry — the restore
             // wizard owns transient nsec/password state that must NOT outlive the
             // screen, and its multi-step flow is self-contained.
@@ -373,12 +499,12 @@ fun AlphaNavHost(
 
         // --- MAIN SCREENS ---
 
-        composable(AlphaRoute.ChatList.route) {
+        screen(AlphaRoute.ChatList.route) {
             val viewModel: ChatListViewModel = hiltViewModel()
             ChatListScreen(
                 viewModel = viewModel,
                 onChatClick = { chatId ->
-                    navController.navigate(AlphaRoute.Chat.create(chatId))
+                    viewModel.openChat(chatId) { navController.navigate(AlphaRoute.Chat.create(chatId)) }
                 },
                 onSettingsClick = {
                     navController.navigate(AlphaRoute.Settings.route)
@@ -388,6 +514,7 @@ fun AlphaNavHost(
                 },                onContactInfo = { id ->
                     navController.navigate(AlphaRoute.ContactInfo.create(id))
                 },
+                onInviteMembers = { id -> navController.navigate(AlphaRoute.ContactInfo.create(id, invite = true)) },
                 onOpenStory = { key -> navController.navigate(AlphaRoute.StoryView.create(key)) },
                 onCreateStory = { navController.navigate(AlphaRoute.StoryCreate.route) },
                 onOpenChatAt = { id, msg -> navController.navigate(AlphaRoute.Chat.create(id, msg)) },
@@ -396,7 +523,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(
+        screen(
             route = AlphaRoute.Chat.route,
             arguments = listOf(
                 navArgument("chatId") { type = NavType.StringType },
@@ -405,7 +532,7 @@ fun AlphaNavHost(
                 navArgument("q") { type = NavType.StringType; nullable = true; defaultValue = null },
             )
         ) { backStackEntry ->
-            val chatId = backStackEntry.arguments?.getString("chatId") ?: return@composable
+            val chatId = backStackEntry.arguments?.getString("chatId") ?: return@screen
             // A return to this chat may bring a message to show (openChat).
             val focus by backStackEntry.savedStateHandle.getStateFlow<String?>("focus", backStackEntry.arguments?.getString("focus")).collectAsState()
             val searchQuery = backStackEntry.arguments?.getString("q")
@@ -441,15 +568,19 @@ fun AlphaNavHost(
             }
         }
 
-        composable(
+        screen(
             route = AlphaRoute.ContactInfo.route,
-            arguments = listOf(navArgument("chatId") { type = NavType.StringType })
+            arguments = listOf(
+                navArgument("chatId") { type = NavType.StringType },
+                navArgument("invite") { type = NavType.BoolType; defaultValue = false },
+            )
         ) { backStackEntry ->
-            val chatId = backStackEntry.arguments?.getString("chatId") ?: return@composable
+            val chatId = backStackEntry.arguments?.getString("chatId") ?: return@screen
             val contactInfoViewModel: ContactInfoViewModel = hiltViewModel()
             val contactState by contactInfoViewModel.uiState.collectAsState()
             val memberScope = androidx.compose.runtime.rememberCoroutineScope()
             ContactInfoScreen(
+                openInvite = backStackEntry.arguments?.getBoolean("invite") == true,
                 onOpenMember = { senderId, npub ->
                     // Open the member's full info page like a 1:1 chat. If a DM
                     // already exists → use it (shared media shows); otherwise open
@@ -511,21 +642,21 @@ fun AlphaNavHost(
             )
         }
 
-        composable(
+        screen(
             route = AlphaRoute.StoryView.route,
             arguments = listOf(navArgument("key") { type = NavType.StringType }),
         ) { entry ->
-            val key = entry.arguments?.getString("key") ?: return@composable
+            val key = entry.arguments?.getString("key") ?: return@screen
             val vm: com.alphamessenger.ui.stories.StoriesViewModel = hiltViewModel()
             com.alphamessenger.ui.stories.StoryViewerScreen(startKey = key, viewModel = vm, onClose = { navController.popBackStack() })
         }
 
-        composable(AlphaRoute.StoryCreate.route) {
+        screen(AlphaRoute.StoryCreate.route) {
             val vm: com.alphamessenger.ui.stories.StoriesViewModel = hiltViewModel()
             com.alphamessenger.ui.stories.StoryCreateScreen(viewModel = vm, onClose = { navController.popBackStack() })
         }
 
-        composable(
+        screen(
             route = AlphaRoute.GroupEdit.route,
             arguments = listOf(navArgument("chatId") { type = NavType.StringType }),
         ) { entry ->
@@ -553,7 +684,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(
+        screen(
             route = AlphaRoute.Verify.route,
             arguments = listOf(navArgument("chatId") { type = NavType.StringType })
         ) {
@@ -566,7 +697,7 @@ fun AlphaNavHost(
 
         // --- SETTINGS ---
 
-        composable(AlphaRoute.Settings.route) {
+        screen(AlphaRoute.Settings.route) {
             val viewModel: SettingsViewModel = hiltViewModel()
             SettingsScreen(
                 viewModel = viewModel,
@@ -590,7 +721,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.About.route) {
+        screen(AlphaRoute.About.route) {
             val vm: SettingsViewModel = hiltViewModel()
             com.alphamessenger.ui.settings.AboutScreen(
                 repository = vm.repository,
@@ -599,17 +730,17 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.Legal.route, arguments = listOf(navArgument("doc") { type = NavType.StringType })) { entry ->
+        screen(AlphaRoute.Legal.route, arguments = listOf(navArgument("doc") { type = NavType.StringType })) { entry ->
             val doc = runCatching { com.alphamessenger.ui.settings.LegalDoc.valueOf(entry.arguments?.getString("doc").orEmpty()) }
                 .getOrDefault(com.alphamessenger.ui.settings.LegalDoc.LICENSE)
             com.alphamessenger.ui.settings.LegalDocScreen(doc, onBack = { navController.popBackStack() })
         }
 
-        composable(AlphaRoute.SetBrowser.route) {
+        screen(AlphaRoute.SetBrowser.route) {
             com.alphamessenger.ui.browser.BrowserSettingsScreen(onBack = { navController.popBackStack() })
         }
 
-        composable(AlphaRoute.Assistant.route) {
+        screen(AlphaRoute.Assistant.route) {
             com.alphamessenger.assistant.AssistantSettingsScreen(
                 onBack = { navController.popBackStack() },
                 onEdit = { id -> navController.navigate(AlphaRoute.AssistantProfile.create(id)) },
@@ -619,11 +750,11 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.AssistantJournal.route) {
+        screen(AlphaRoute.AssistantJournal.route) {
             com.alphamessenger.assistant.AssistantJournalScreen(onBack = { navController.popBackStack() })
         }
 
-        composable(
+        screen(
             route = AlphaRoute.AssistantProfile.route,
             arguments = listOf(navArgument("id") { type = NavType.StringType }),
         ) { entry ->
@@ -643,11 +774,11 @@ fun AlphaNavHost(
             )
         }
 
-        composable(
+        screen(
             route = AlphaRoute.Scheduled.route,
             arguments = listOf(navArgument("chatId") { type = NavType.StringType }),
         ) { entry ->
-            val id = entry.arguments?.getString("chatId") ?: return@composable
+            val id = entry.arguments?.getString("chatId") ?: return@screen
             val vm: ChatViewModel = hiltViewModel()
             ChatScreen(
                 chatId = id,
@@ -657,16 +788,16 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.SetLanguage.route) {
+        screen(AlphaRoute.SetLanguage.route) {
             com.alphamessenger.ui.settings.LanguageScreen(onBack = { navController.popBackStack() })
         }
 
-        composable(AlphaRoute.SetFolders.route) {
+        screen(AlphaRoute.SetFolders.route) {
             val viewModel: com.alphamessenger.ui.chatlist.ChatListViewModel = hiltViewModel()
             com.alphamessenger.ui.chatlist.FoldersSettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
         }
 
-        composable(AlphaRoute.SetStorage.route) {
+        screen(AlphaRoute.SetStorage.route) {
             val viewModel: StorageUsageViewModel = hiltViewModel()
             StorageUsageScreen(
                 viewModel = viewModel,
@@ -674,11 +805,11 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.SetAutoDownload.route) {
+        screen(AlphaRoute.SetAutoDownload.route) {
             AutoDownloadScreen(onBack = { navController.popBackStack() })
         }
 
-        composable(AlphaRoute.SetDevices.route) {
+        screen(AlphaRoute.SetDevices.route) {
             val viewModel: SettingsViewModel = hiltViewModel()
             com.alphamessenger.ui.settings.LinkedDevicesScreen(
                 repository = viewModel.repository,
@@ -686,7 +817,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(
+        screen(
             route = AlphaRoute.Export.route,
             arguments = listOf(navArgument("chat") { type = NavType.StringType; nullable = true; defaultValue = null }),
         ) { entry ->
@@ -696,7 +827,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.Profile.route) {
+        screen(AlphaRoute.Profile.route) {
             val viewModel: SettingsViewModel = hiltViewModel()
             SelfProfileScreen(
                 viewModel = viewModel,
@@ -704,7 +835,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.SetRelays.route) {
+        screen(AlphaRoute.SetRelays.route) {
             val viewModel: SettingsViewModel = hiltViewModel()
             RelaysScreen(
                 viewModel = viewModel,
@@ -712,7 +843,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.SetPrivacy.route) {
+        screen(AlphaRoute.SetPrivacy.route) {
             val viewModel: SettingsViewModel = hiltViewModel()
             PrivacyScreen(
                 viewModel = viewModel,
@@ -720,17 +851,17 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.SetTheme.route) {
+        screen(AlphaRoute.SetTheme.route) {
             ThemeSelectorScreen(
                 onBack = { navController.popBackStack() }
             )
         }
 
-        composable(AlphaRoute.SetStickers.route) {
+        screen(AlphaRoute.SetStickers.route) {
             com.alphamessenger.ui.settings.StickersEmojiScreen(onBack = { navController.popBackStack() })
         }
 
-        composable(AlphaRoute.Backup.route) {
+        screen(AlphaRoute.Backup.route) {
             val viewModel: BackupViewModel = hiltViewModel()
             BackupScreen(
                 viewModel = viewModel,
@@ -738,7 +869,7 @@ fun AlphaNavHost(
             )
         }
 
-        composable(AlphaRoute.AppLock.route) {
+        screen(AlphaRoute.AppLock.route) {
             com.alphamessenger.ui.settings.AppLockSettingsScreen(
                 onBack = { navController.popBackStack() }
             )

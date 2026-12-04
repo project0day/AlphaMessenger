@@ -59,11 +59,6 @@ object SavedTags {
     }
 }
 
-/** The tags in use, most used first, with how many messages carry each. */
-fun savedTagCounts(messages: List<MessageUi>): List<Pair<String, Int>> =
-    messages.flatMap { it.myReactions }.groupingBy { it }.eachCount()
-        .entries.sortedByDescending { it.value }.map { it.key to it.value }
-
 /** "All" and each tag; a tap shows only that tag, a long press names it. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable

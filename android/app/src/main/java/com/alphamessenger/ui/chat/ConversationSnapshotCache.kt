@@ -71,6 +71,13 @@ object ConversationSnapshotCache {
         store[chatId] = Snapshot(messages, peerProfiles, whispers, stamp)
     }
 
+    /** Keep only the [keep] most recently shown chats (memory pressure). */
+    @Synchronized
+    fun trim(keep: Int) {
+        val eldest = store.keys.iterator()
+        repeat((store.size - keep).coerceAtLeast(0)) { eldest.next(); eldest.remove() }
+    }
+
     /** Forget a chat's snapshot (history deleted/cleared). */
     @Synchronized
     fun clear(chatId: String) {

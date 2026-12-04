@@ -51,6 +51,12 @@ pub enum CoreEvent {
         message_id: String,
         status: String,
     },
+    /// A message (or an edit, reaction, delete, receipt) was stored. Never
+    /// coalesced: every one reaches the app, in the order it was stored.
+    MessageReceived {
+        chat_id: String,
+        message_json: String,
+    },
 }
 
 /// How the dispatcher delivers an event. A property of the event, so the
@@ -99,7 +105,8 @@ impl CoreEvent {
         match self {
             CoreEvent::MediaProgress { .. }
             | CoreEvent::ChatState { .. }
-            | CoreEvent::DeliveryUpdate { .. } => DispatchPolicy::Batchable,
+            | CoreEvent::DeliveryUpdate { .. }
+            | CoreEvent::MessageReceived { .. } => DispatchPolicy::Batchable,
         }
     }
 
@@ -118,9 +125,9 @@ impl CoreEvent {
         }
     }
 
-    /// The coalesce key (see [`EventKey`]).
-    pub fn coalesce_key(&self) -> EventKey {
-        match self {
+    /// The coalesce key (see [`EventKey`]); `None` = never merged with another.
+    pub fn coalesce_key(&self) -> Option<EventKey> {
+        Some(match self {
             CoreEvent::MediaProgress { op_id, .. } => EventKey::MediaProgress(op_id.clone()),
             CoreEvent::ChatState { chat_id, sender_id, .. } => {
                 EventKey::ChatState(chat_id.clone(), sender_id.clone())
@@ -128,7 +135,8 @@ impl CoreEvent {
             CoreEvent::DeliveryUpdate { message_id, .. } => {
                 EventKey::DeliveryUpdate(message_id.clone())
             }
-        }
+            CoreEvent::MessageReceived { .. } => return None,
+        })
     }
 }
 

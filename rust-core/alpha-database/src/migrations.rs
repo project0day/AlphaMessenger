@@ -187,6 +187,11 @@ fn migrations() -> Vec<Migration> {
             description: "Messages sent without sound",
             sql: include_str!("migrations/035_silent.sql"),
         },
+        Migration {
+            version: 36,
+            description: "Index for rows that point at a message",
+            sql: include_str!("migrations/036_reply_index.sql"),
+        },
     ]
 }
 

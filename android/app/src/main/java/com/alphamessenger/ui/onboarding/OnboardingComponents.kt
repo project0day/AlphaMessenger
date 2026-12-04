@@ -84,12 +84,7 @@ val AlphaColorScheme.surface2: Color get() = bgTertiary
 /** Call at the top of any onboarding screen: the navigation bar takes the page colour. */
 @Composable
 fun OnboardingNavBarEffect() {
-    val cs = AlphaTheme.colorScheme
-    DisposableEffect(cs.bgPrimary) {
-        val owner = Any()
-        com.alphamessenger.ui.theme.SystemBars.requestNav(owner, cs.bgPrimary)
-        onDispose { com.alphamessenger.ui.theme.SystemBars.releaseNav(owner) }
-    }
+    com.alphamessenger.ui.theme.NavigationBarColor(AlphaTheme.colorScheme.bgPrimary)
 }
 
 /** Screenshots and the "Recents" preview are blocked while this is on screen. */

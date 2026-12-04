@@ -78,6 +78,10 @@ data class ChatState(
     val chromeKnown: Boolean = false,
     /** The list holds the history as read from the core (not the snapshot of the last visit). */
     val historyFresh: Boolean = false,
+    /** Saved Messages: my tags over the whole history (emoji, how many), most used first. */
+    val savedTags: List<Pair<String, Int>> = emptyList(),
+    /** Saved Messages: every message under the chosen tag, read from the core; null = no tag chosen. */
+    val taggedMessages: List<MessageUi>? = null,
     val isSending: Boolean = false,
     val error: String? = null,
     /** Pre-send attachment rejection (size/type/space) → shown as a bottom
@@ -318,6 +322,42 @@ class ChatViewModel @Inject constructor(
             caps: android.net.NetworkCapabilities,
         ) { transfers.reconsiderVisible() } // Wi-Fi ↔ mobile switch changes the policy
        }
+
+    private var tagJob: Job? = null
+    private var tagEmoji: String? = null
+
+    /** Saved Messages: show only the messages under [emoji] (null = all), read from the whole history. */
+    fun showTag(emoji: String?) {
+        tagEmoji = emoji
+        _uiState.value = _uiState.value.copy(taggedMessages = null)
+        refreshTags()
+    }
+
+    /** Saved Messages' tags and the tagged list come from the core, never from the loaded window. */
+    private fun refreshTags() {
+        val chatId = currentChatId
+        if (chatId != SAVED_CHAT_ID) return
+        tagJob?.cancel()
+        tagJob = viewModelScope.launch(Dispatchers.IO) {
+            val tags = repository.reactionTags(chatId)
+            val emoji = tagEmoji
+            val tagged = emoji?.let { e ->
+                repository.taggedMessages(chatId, e)
+                    .foldToBubbles(_uiState.value.ownId, messageLabels)
+                    .filter { e in it.myReactions }
+                    .withRunFlags().groupAlbums()
+            }
+            if (chatId != currentChatId || emoji != tagEmoji) return@launch
+            _uiState.value = _uiState.value.copy(savedTags = tags, taggedMessages = tagged)
+        }
+    }
+
+    init {
+        // Any change to the list (a tag put or taken off, a message saved or deleted) re-reads the tags.
+        viewModelScope.launch {
+            _uiState.map { it.messages }.distinctUntilChanged { a, b -> a === b }.collect { refreshTags() }
+        }
+    }
 
     init {
         // A call just ended (the local journal got a new entry) → refresh the
@@ -978,7 +1018,10 @@ class ChatViewModel @Inject constructor(
                         if (want > windowSize) windowSize = want
                     }
                 }
-                val messages = fetchWindow(chatId)
+                // Read when the row was tapped (ChatOpenPrefetch): the same first page.
+                val prefetched = if (switchingChat && thread == null && openAt == null && windowSize == PAGE)
+                    ChatOpenPrefetch.take(chatId) else null
+                val messages = prefetched ?: fetchWindow(chatId)
                 val uiMessages = messages.foldToBubbles(ownId, messageLabels).markWhispers(repository.whisperIds(chatId), strings.get(R.string.whisper_title)).let { mergeCallLog(it) }.withRunFlags().groupAlbums().applyPendingSending(pendingIds)
                 seedPendingUploads(uiMessages, pendingIds)
 
@@ -1142,6 +1185,10 @@ class ChatViewModel @Inject constructor(
                         .let { (voice, video) -> st.copy(peerCanCall = voice, peerCanVideo = video) }
                 }.let { st -> withSecretState(st, chatId, isGroup, memberCount) }
                 startExpirySweep()
+                if (thread == null) preloadInfoPage(chatId, isGroup, ownId)
+                // The prefetched page was read before this screen listened for new
+                // messages: one fresh read picks up anything that came in between.
+                if (prefetched != null) reloadMessages(coalesce = false)
             } catch (e: MessengerException) {
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
@@ -4275,23 +4322,16 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun clearChat(chatId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                // Delete all messages in this chat locally
-                val messages = repository.getMessages(chatId, 10000u, 0u)
-                for (msg in messages) {
-                    try {
-                        repository.sendDelete(chatId, msg.id)
-                    } catch (_: Exception) {
-                        // Best effort — skip messages that can't be deleted
-                    }
-                }
-                ConversationSnapshotCache.clear(chatId)
-                _uiState.value = _uiState.value.copy(messages = emptyList())
-            } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_error_clear_chat, e.message ?: ""))
-            }
+    /** Delete for everyone all my messages here; [onDone] gets how many (-1 on failure). */
+    fun deleteMyMessages(onDone: (Int) -> Unit) {
+        val id = currentChatId
+        if (id.isBlank()) return
+        viewModelScope.launch {
+            val n = runCatching { repository.deleteMyMessages(id) }.getOrDefault(-1)
+            ConversationSnapshotCache.clear(id)
+            reloadMessages(coalesce = false)
+            onDone(n)
+            runCatching { repository.cleanUpDeletedMedia() }
         }
     }
 
@@ -4387,6 +4427,17 @@ class ChatViewModel @Inject constructor(
 
     private var sweepJob: Job? = null
 
+    /** The info page of this chat opens whole: its shared media read now, the peer as shown here. */
+    private fun preloadInfoPage(chatId: String, isGroup: Boolean, ownId: String) {
+        val st = _uiState.value
+        if (!isGroup && st.secretOrigin.isEmpty()) {
+            com.alphamessenger.ui.contacts.ContactInfoCache.putHeader(chatId, st.peerDisplayName, st.peerAvatarPath)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { com.alphamessenger.ui.contacts.ContactInfoCache.loadShared(repository, messageLabels, chatId, ownId) }
+        }
+    }
+
     /** Timed messages are removed on time by the repository (with their files); the
      *  open chat only drops them from the screen. */
     fun startExpirySweep() {
@@ -4465,7 +4516,7 @@ private fun List<MessageUi>.hideBlockedIncoming(blocked: Boolean, blockedAtSec: 
 private fun String.inlineOnly(): String = if (startsWith("data:image/")) this else ""
 
 /** Messages per page of history. */
-private val PAGE: UInt = 100u
+private val PAGE: UInt = ChatOpenPrefetch.PAGE
 /** History a jump may load at most (to find a far pin). */
 private val MAX_WINDOW: UInt = 5000u
 
@@ -4474,3 +4525,5 @@ private val MODERATOR_ROLES = setOf("owner", "admin", "moderator")
 
 /** The longest fragment a reply quotes. */
 private const val QUOTE_MAX = 300
+
+private const val SAVED_CHAT_ID = "saved_messages_local"

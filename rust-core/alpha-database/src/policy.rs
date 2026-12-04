@@ -270,6 +270,21 @@ mod tests {
     }
 
     #[test]
+    fn group_switches_survive_a_save() {
+        let (db, _d) = db(false);
+        let c = db.connection();
+        group_roles::set_channel_cfg(&c, CHAT, &serde_json::json!({"on": false, "calls": false, "video_calls": false, "history": true}));
+        let v: serde_json::Value = serde_json::from_str(&group_roles::channel_cfg_raw(&c, CHAT)).unwrap();
+        assert_eq!(v["calls"], false);
+        assert_eq!(v["video_calls"], false);
+        assert!(group_roles::history_on(&c, CHAT));
+        group_roles::set_channel_cfg(&c, CHAT, &serde_json::json!({"on": false}));
+        let v: serde_json::Value = serde_json::from_str(&group_roles::channel_cfg_raw(&c, CHAT)).unwrap();
+        assert_eq!(v["calls"], true);
+        assert!(v.get("history").is_none());
+    }
+
+    #[test]
     fn group_rules() {
         let (db, _d) = db(false);
         let c = db.connection();

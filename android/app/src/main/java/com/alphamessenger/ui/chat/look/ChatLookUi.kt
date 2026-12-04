@@ -67,7 +67,7 @@ import com.alphamessenger.ui.theme.LocalAlphaColorScheme
 import com.alphamessenger.ui.theme.LocalChatWallpaper
 import com.alphamessenger.ui.theme.SystemBars
 import com.alphamessenger.ui.theme.ThemeViewModel
-import com.alphamessenger.ui.theme.WALLPAPER_SHOWN
+import com.alphamessenger.ui.theme.WALLPAPER_PRESETS
 import com.alphamessenger.ui.theme.WALLPAPER_SOLID_PRESETS
 import com.alphamessenger.ui.theme.persistId
 import com.alphamessenger.ui.theme.readableOn
@@ -93,7 +93,7 @@ fun ChatLookScope(chatId: String, repo: AlphaCoreRepository, content: @Composabl
     var metaTick by remember { mutableStateOf(0) }
     LaunchedEffect(chatId) { repo.chatMetadataUpdated.filter { it == chatId }.collect { metaTick++ } }
     val mine = remember(chatId, tick) { ChatLooks.mine(ctx, chatId) }
-    val admins by produceState<ChatLook?>(null, chatId, metaTick, tick) { value = ChatLooks.admins(ctx, repo, chatId) }
+    val admins by produceState(ChatLooks.adminsCached(chatId), chatId, metaTick, tick) { value = ChatLooks.admins(ctx, repo, chatId) }
     val effective = when {
         mine?.off == true -> null
         mine != null && !mine.isEmpty -> mine
@@ -130,14 +130,16 @@ fun ChatLookScope(chatId: String, repo: AlphaCoreRepository, content: @Composabl
                     onSeen = { ChatLooks.markNoticeSeen(ctx, chatId) },
                 )
             }
+            // In a chat only its background is chosen; the theme stays the app's.
             if (ChatLooks.editMine) ChatLookDialog(
                 title = stringResource(R.string.look_title_mine),
                 note = stringResource(R.string.look_note_mine),
-                initial = mine?.takeIf { !it.off } ?: ChatLook(),
+                initial = (mine?.takeIf { !it.off } ?: ChatLook()).copy(theme = null),
                 applyLabel = stringResource(R.string.look_done),
                 onDismiss = { ChatLooks.editMine = false },
                 onApply = { look -> ChatLooks.setMine(ctx, chatId, look.takeIf { !it.isEmpty }); ChatLooks.editMine = false },
                 photoPrefix = "m_${chatId.take(12)}",
+                withTheme = false,
             )
         }
     }
@@ -173,12 +175,13 @@ fun ChatLookDialog(
     onDismiss: () -> Unit,
     onApply: suspend (ChatLook) -> Unit,
     photoPrefix: String,
+    withTheme: Boolean = true,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = true, decorFitsSystemWindows = false)) {
         val bg = AlphaTheme.colorScheme.bgPrimary
         com.alphamessenger.ui.chat.map.FullscreenDialogWindow(darkIcons = bg.luminanceIsLight())
         Box(Modifier.fillMaxSize().background(bg).windowInsetsPadding(WindowInsets.statusBars)) {
-            ChatLookEditor(title, note, initial, applyLabel, onDismiss, onApply, photoPrefix)
+            ChatLookEditor(title, note, initial, applyLabel, onDismiss, onApply, photoPrefix, withTheme)
         }
     }
 }
@@ -198,6 +201,8 @@ fun ChatLookEditor(
     onBack: () -> Unit,
     onApply: suspend (ChatLook) -> Unit,
     photoPrefix: String,
+    /** False: the background only (a chat of one's own keeps the app's theme). */
+    withTheme: Boolean = true,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -209,34 +214,58 @@ fun ChatLookEditor(
     val myBackgrounds by themeVm.customWallpapers.collectAsState()
     var look by remember { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
+    var tuneFrom by remember { mutableStateOf<ChatLook?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch {
             busy = true
-            ChatLooks.importPhoto(ctx, uri, photoPrefix)?.let { look = look.copy(photoPath = it, photoRef = null, photoHash = null, wallpaperId = null) }
+            ChatLooks.importPhoto(ctx, uri, photoPrefix)?.let {
+                // A new photo is tuned before it is kept.
+                tuneFrom = look
+                look = look.copy(photoPath = it, photoRef = null, photoHash = null, wallpaperId = null, photoDim = null, photoBlur = 0)
+            }
             busy = false
         }
     }
     val scheme = remember(look.theme, appScheme) { look.theme?.scheme() ?: appScheme }
     val wallpaper = look.wallpaper() ?: appWallpaper
 
+    // The photo's dim and blur being set; the look before, for Cancel.
+    val before = tuneFrom
+    val tunePath = look.photoPath
+    if (before != null && tunePath != null) {
+        com.alphamessenger.ui.settings.WallpaperPhotoEditor(
+            photo = look.photoWallpaper(tunePath), scheme = scheme,
+            onCancel = {
+                // A photo picked just now and turned down is not kept.
+                if (before.photoPath != tunePath) java.io.File(tunePath).delete()
+                look = before
+                tuneFrom = null
+            },
+            onApply = { g -> look = look.copy(photoDim = g.dim, photoBlur = g.blur); tuneFrom = null },
+        )
+        return
+    }
+
     OptionScreen(title = title, onBack = onBack) {
         Spacer(Modifier.height(8.dp))
         com.alphamessenger.ui.settings.LiveChatPreview(scheme = scheme, wallpaper = wallpaper, msgFontFactor = 1f)
 
-        OptionSection(stringResource(R.string.look_section_theme))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ThemeTile(stringResource(R.string.look_none), appScheme, look.theme == null) { look = look.copy(theme = null) }
-            (CustomTheme.PRESETS + myThemes).forEach { t ->
-                val s = remember(t) { t.scheme() }
-                val name = if (t.id.startsWith("p-")) com.alphamessenger.ui.settings.presetName(t) else t.name
-                ThemeTile(name, s, look.theme?.encode() == t.encode()) { look = look.copy(theme = t) }
+        if (withTheme) {
+            OptionSection(stringResource(R.string.look_section_theme))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ThemeTile(stringResource(R.string.look_none), appScheme, look.theme == null) { look = look.copy(theme = null) }
+                (CustomTheme.PRESETS + myThemes).forEach { t ->
+                    val s = remember(t) { t.scheme() }
+                    val name = if (t.id.startsWith("p-")) com.alphamessenger.ui.settings.presetName(t) else t.name
+                    ThemeTile(name, s, look.theme?.encode() == t.encode()) { look = look.copy(theme = t) }
+                }
             }
         }
 
         OptionSection(stringResource(R.string.look_section_bg))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BgTile(stringResource(R.string.look_none), null, look.wallpaperId == null && look.photoPath == null) {
-                look = look.copy(wallpaperId = null, photoPath = null, photoRef = null, photoHash = null)
+                look = look.copy(wallpaperId = null, photoPath = null, photoRef = null, photoHash = null, photoDim = null, photoBlur = 0)
             }
             // A photo: the chosen one shown, or "pick".
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -247,16 +276,27 @@ fun ChatLookEditor(
                     contentAlignment = Alignment.Center,
                 ) {
                     val photo = look.photoPath
-                    if (photo != null) ChatWallpaperBackground(ChatWallpaper.Gallery("look:$photo", "file://$photo"), Modifier.fillMaxSize())
+                    if (photo != null) ChatWallpaperBackground(look.photoWallpaper(photo), Modifier.fillMaxSize())
                     if (busy) CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                     else if (photo == null) Icon(AlphaIcons.Outlined.Image, null, tint = colors.textSecondary)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(stringResource(R.string.look_photo), color = colors.textSecondary, fontSize = 11.sp)
             }
-            (WALLPAPER_SOLID_PRESETS + WALLPAPER_SHOWN + myBackgrounds).forEach { w ->
+            if (look.photoPath != null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier.size(64.dp, 96.dp).clip(RoundedCornerShape(12.dp)).background(colors.bgTertiary)
+                        .border(1.dp, colors.alphaBorder, RoundedCornerShape(12.dp))
+                        .clickable { tuneFrom = look },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(AlphaIcons.Outlined.Brightness4, null, tint = colors.textSecondary) }
+                Spacer(Modifier.height(4.dp))
+                Text(stringResource(R.string.wp_photo_tune), color = colors.textSecondary, fontSize = 11.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(64.dp))
+            }
+            (WALLPAPER_SOLID_PRESETS + WALLPAPER_PRESETS + myBackgrounds).forEach { w ->
                 BgTile(null, w, look.photoPath == null && look.wallpaperId == w.persistId()) {
-                    look = look.copy(wallpaperId = w.persistId(), photoPath = null, photoRef = null, photoHash = null)
+                    look = look.copy(wallpaperId = w.persistId(), photoPath = null, photoRef = null, photoHash = null, photoDim = null, photoBlur = 0)
                 }
             }
         }

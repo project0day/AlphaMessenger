@@ -128,8 +128,15 @@ sealed class ChatWallpaper {
     /** Figures repeated over a colour or gradient ([PatternSpec]); the whole spec lives in [id]. */
     data class Pattern(override val id: String, val spec: PatternSpec) : ChatWallpaper()
 
-    /** A user-picked photo. [uri] points at a file in app-private storage. */
-    data class Gallery(override val id: String, val uri: String) : ChatWallpaper()
+    /**
+     * A user-picked photo. [uri] points at a file in app-private storage.
+     * [dim] 0–80 % black over it (null = the theme's own veil), [blur] 0–100.
+     */
+    data class Gallery(override val id: String, val uri: String, val dim: Int? = null, val blur: Int = 0) : ChatWallpaper() {
+        /** The same photo with other settings; the id carries them so they persist. */
+        fun tuned(dim: Int?, blur: Int): Gallery = Gallery(galleryId(baseId(), dim, blur), uri, dim, blur)
+        fun baseId(): String = id.substringBefore(GALLERY_TUNE)
+    }
 
     companion object {
         /** Sentinel persisted to DataStore when no wallpaper is chosen. */
@@ -157,10 +164,6 @@ val WALLPAPER_PRESETS: List<ChatWallpaper.Gradient> = listOf(
     ChatWallpaper.Gradient("g11", Color(0xFFFC466B), Color(0xFF3F5EFB)), // Neon bloom
     ChatWallpaper.Gradient("g12", Color(0xFF0B486B), Color(0xFFF56217)),  // Tropical dusk
 )
-
-/** The few ready ones the picker shows; the rest stay resolvable for old choices. */
-val WALLPAPER_SHOWN: List<ChatWallpaper.Gradient>
-    get() = listOf("g3", "g4", "g8").mapNotNull { id -> WALLPAPER_PRESETS.firstOrNull { it.id == id } }
 
 /** A background made of [colors] (one = flat) at [degrees]. */
 fun customWallpaper(colors: List<Color>, degrees: Float): ChatWallpaper.Custom {
@@ -210,9 +213,11 @@ val WALLPAPER_SOLID_PRESETS: List<ChatWallpaper.Solid> = listOf(
 fun resolveWallpaper(id: String?, galleryUri: String?): ChatWallpaper = when {
     id.isNullOrBlank() || id == ChatWallpaper.DEFAULT_ID -> ChatWallpaper.Default
     id.startsWith("gallery:") -> {
+        val base = id.substringBefore(GALLERY_TUNE)
         val uri = galleryUri?.takeIf { it.isNotBlank() }
-            ?: id.removePrefix("gallery:")
-        ChatWallpaper.Gallery(id, uri)
+            ?: base.removePrefix("gallery:")
+        val (dim, blur) = parseGalleryTune(id)
+        ChatWallpaper.Gallery(id, uri, dim, blur)
     }
     WALLPAPER_PRESETS.firstOrNull { it.id == id } != null ->
         WALLPAPER_PRESETS.first { it.id == id }
@@ -221,6 +226,27 @@ fun resolveWallpaper(id: String?, galleryUri: String?): ChatWallpaper = when {
     id.startsWith("custom:") -> parseCustomWallpaper(id) ?: ChatWallpaper.Default
     id.startsWith(PATTERN_PREFIX) -> PatternSpec.fromId(id)?.let { ChatWallpaper.Pattern(id, it) } ?: ChatWallpaper.Default
     else -> ChatWallpaper.Default
+}
+
+/** Separates a photo's id from its dim/blur settings ("…jpg#d40,b12"); app file paths never hold it. */
+private const val GALLERY_TUNE = "#"
+
+fun galleryId(base: String, dim: Int?, blur: Int): String {
+    val parts = listOfNotNull(dim?.let { "d$it" }, blur.takeIf { it > 0 }?.let { "b$it" })
+    return if (parts.isEmpty()) base else base + GALLERY_TUNE + parts.joinToString(",")
+}
+
+private fun parseGalleryTune(id: String): Pair<Int?, Int> {
+    val tune = id.substringAfter(GALLERY_TUNE, "")
+    var dim: Int? = null
+    var blur = 0
+    tune.split(",").forEach { p ->
+        when {
+            p.startsWith("d") -> dim = p.drop(1).toIntOrNull()?.coerceIn(0, 80)
+            p.startsWith("b") -> blur = p.drop(1).toIntOrNull()?.coerceIn(0, 100) ?: 0
+        }
+    }
+    return dim to blur
 }
 
 /** Stable id to persist for a given wallpaper (incl. the gallery uri suffix). */
@@ -279,6 +305,11 @@ fun ProvideAppearance(
     bubbleRadius: Float = BUBBLE_RADIUS_DEFAULT,
     content: @Composable () -> Unit,
 ) {
+    // The photo background is decoded while the app starts, before any chat opens.
+    if (chatWallpaper is ChatWallpaper.Gallery) {
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        androidx.compose.runtime.LaunchedEffect(chatWallpaper) { WallpaperImages.prefetch(ctx, chatWallpaper) }
+    }
     CompositionLocalProvider(
         LocalMessageFontScale provides messageFontScale,
         LocalBubbleRadius provides bubbleRadius.dp,
@@ -336,24 +367,26 @@ fun ChatWallpaperBackground(
         is ChatWallpaper.Pattern -> PatternWallpaper(wallpaper.spec, modifier)
 
         is ChatWallpaper.Gallery -> {
-            // Coil decodes off the Main thread + downsamples to the viewport +
-            // caches — the old remember{ decodeStream } ran a FULL-SCREEN decode
-            // synchronously on Main during chat open (jank under the slide).
-            coil3.compose.AsyncImage(
-                model = android.net.Uri.parse(wallpaper.uri),
+            // Decoded once for the process (prefetched by [ProvideAppearance]), so the
+            // chat has its background from the first frame of the open transition.
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val ready = WallpaperImages.cached(wallpaper)
+            val image = ready ?: androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, wallpaper) {
+                value = WallpaperImages.load(ctx, wallpaper)
+            }.value
+            if (image != null) androidx.compose.foundation.Image(
+                bitmap = image,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = modifier,
             )
-            // Legibility scrim — adapts to theme luminosity so bubbles stay
-            // readable over busy photos.
-            // Dark themes get a light dim so bubbles stay readable; light themes
-            // show the photo as is (a white veil washed it out). Service chips
-            // carry their own dark pill over any wallpaper.
+            // The user's own dim, else the theme's: a light veil on dark themes, none on
+            // light ones (white washed the photo out). Service chips carry their own pill.
             val colors = AlphaTheme.colorScheme
-            if (colors.bgPrimary.luminance() < 0.5f) {
+            val dim = wallpaper.dim ?: if (colors.bgPrimary.luminance() < 0.5f) 25 else 0
+            if (dim > 0) {
                 androidx.compose.foundation.layout.Box(
-                    modifier = modifier.background(Color.Black.copy(alpha = 0.25f))
+                    modifier = modifier.background(Color.Black.copy(alpha = dim / 100f))
                 )
             }
         }

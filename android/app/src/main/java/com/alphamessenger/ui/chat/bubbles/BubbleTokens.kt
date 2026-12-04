@@ -95,6 +95,11 @@ object BubbleTokens {
     val tickHeight = 12.dp
     val tickAlpha = 0.6f            // sending/sent/delivered tint relative to text; read is full
 
+    // --- Sender avatar beside incoming bubbles (group chats) ---
+    val groupAvatar = 40.dp
+    val groupAvatarGap = 4.dp
+    val groupAvatarInitialSp = 16
+
     // --- Sender name (group chats) ---
     val senderNameSp = 13
     val senderNameH = 10.dp
@@ -105,7 +110,17 @@ object BubbleTokens {
     val captionLineSp = 21
 
     // --- Text bubble (CompactBubbleLayout) ---
-    val textBubbleMaxW = 320.dp     // text bubble content cap
+    val textBubbleMaxW = 320.dp     // text bubble width floor on narrow screens
+
+    /**
+     * The widest a text bubble gets: the screen less a free margin on the far side,
+     * and less the sender avatar's room in a group, so wide screens fit more words a line.
+     */
+    @androidx.compose.runtime.Composable
+    fun textBubbleMaxWidth(withAvatar: Boolean): androidx.compose.ui.unit.Dp {
+        val screen = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+        return (screen - 64.dp - if (withAvatar) groupAvatar + groupAvatarGap else 0.dp).coerceIn(textBubbleMaxW, 520.dp)
+    }
     val textBodySp = 16             // message text (16 like the reference apps)
     val textBodyLineSp = 21
     val blockGapSender = 2.dp       // sender name → next block

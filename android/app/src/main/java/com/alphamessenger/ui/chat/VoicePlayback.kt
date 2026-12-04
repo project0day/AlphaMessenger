@@ -361,6 +361,23 @@ class MusicPlaybackController(context: Context) {
     fun requestSheet() { _sheetPending.value = true }
     fun sheetShown() { _sheetPending.value = false }
 
+    /** Wall-clock time the sleep timer pauses music at; 0 = off. */
+    private val _sleepAt = MutableStateFlow(0L)
+    val sleepAt: StateFlow<Long> = _sleepAt.asStateFlow()
+    private var sleepJob: Job? = null
+
+    fun setSleep(minutes: Int) {
+        sleepJob?.cancel(); sleepJob = null
+        if (minutes <= 0) { _sleepAt.value = 0L; return }
+        val at = System.currentTimeMillis() + minutes * 60_000L
+        _sleepAt.value = at
+        sleepJob = scope.launch {
+            delay(at - System.currentTimeMillis())
+            _sleepAt.value = 0L
+            if (_state.value.isPlaying) pause()
+        }
+    }
+
     fun toggleShuffle() { _mode.value = _mode.value.copy(shuffle = !_mode.value.shuffle) }
     fun cycleRepeat() { _mode.value = _mode.value.copy(repeat = (_mode.value.repeat + 1) % 3) }
 
@@ -610,6 +627,7 @@ class MusicPlaybackController(context: Context) {
     /** Stop and dismiss the mini-player (close button) and the system player. */
     fun close() {
         ticker?.cancel(); ticker = null
+        setSleep(0)
         runCatching { player.stop(); player.clearMediaItems() }
         _state.value = PlaybackSnapshot()
         sessionLink?.let { f -> runCatching { androidx.media3.session.MediaController.releaseFuture(f) } }

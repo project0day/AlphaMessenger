@@ -37,6 +37,9 @@ data class ChatLook(
     val photoRef: String? = null,
     val photoHash: String? = null,
     val photoAt: Long = 0L,
+    /** The photo's dim (0–80 %, null = the theme's veil) and blur (0–100). */
+    val photoDim: Int? = null,
+    val photoBlur: Int = 0,
     /** Mine only: "show my own theme here, not the admins' look". */
     val off: Boolean = false,
 ) {
@@ -44,14 +47,19 @@ data class ChatLook(
 
     /** The background to draw, or null for the theme's own. */
     fun wallpaper(): ChatWallpaper? = when {
-        photoPath != null && File(photoPath).length() > 0 -> ChatWallpaper.Gallery("look:$photoPath", "file://$photoPath")
+        photoPath != null && File(photoPath).length() > 0 -> photoWallpaper(photoPath)
         wallpaperId != null -> resolveWallpaper(wallpaperId, null).takeIf { it !is ChatWallpaper.Default }
         else -> null
     }
 
+    fun photoWallpaper(path: String): ChatWallpaper.Gallery =
+        ChatWallpaper.Gallery("look:$path", "file://$path").tuned(photoDim, photoBlur)
+
     fun toJson(local: Boolean): String = JSONObject().apply {
         theme?.let { put("t", it.encode()) }
         wallpaperId?.let { put("w", it) }
+        photoDim?.let { put("d", it) }
+        if (photoBlur > 0) put("b", photoBlur)
         if (local) {
             photoPath?.let { put("f", it) }
             if (off) put("off", true)
@@ -75,6 +83,8 @@ data class ChatLook(
                 photoRef = s("p"),
                 photoHash = s("h")?.filter { it.isLetterOrDigit() }?.take(64),
                 photoAt = o.optLong("a"),
+                photoDim = if (o.has("d")) o.optInt("d").coerceIn(0, 80) else null,
+                photoBlur = o.optInt("b").coerceIn(0, 100),
                 off = o.optBoolean("off"),
             )
         }.getOrNull()
@@ -83,6 +93,7 @@ data class ChatLook(
 
 object ChatLooks {
     private const val PREFS = "chat_looks"
+    private const val PREFETCH_MINE = 4
 
     /** Bumped on every change (mine, the admins', the switch), so open chats re-read. */
     var tick by mutableIntStateOf(0)
@@ -102,6 +113,12 @@ object ChatLooks {
         if (loaded) return
         loaded = true
         showAdmin = prefs(ctx).getBoolean("show_admin", true)
+        // Chats with their own photo get it decoded ahead, like the app's background.
+        prefs(ctx).all.entries.asSequence()
+            .filter { it.key.startsWith("m:") }
+            .mapNotNull { e -> ChatLook.parse(e.value as? String)?.takeIf { !it.off }?.wallpaper() as? ChatWallpaper.Gallery }
+            .take(PREFETCH_MINE)
+            .forEach { com.alphamessenger.ui.theme.WallpaperImages.prefetch(ctx, it) }
     }
 
     fun setShowAdmin(ctx: Context, v: Boolean) {
@@ -139,8 +156,16 @@ object ChatLooks {
 
     private fun photoDir(ctx: Context) = File(ctx.filesDir, "chat_looks").apply { mkdirs() }
 
+    private val adminsKnown = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<ChatLook>>()
+
+    /** The admins' look as last read, so a chat opens dressed instead of changing a frame later. */
+    fun adminsCached(chatId: String): ChatLook? = adminsKnown[chatId]?.orElse(null)
+
     /** The admins' look for [chatId], its photo fetched once and kept by hash. */
-    suspend fun admins(ctx: Context, repo: AlphaCoreRepository, chatId: String): ChatLook? = withContext(Dispatchers.IO) {
+    suspend fun admins(ctx: Context, repo: AlphaCoreRepository, chatId: String): ChatLook? =
+        readAdmins(ctx, repo, chatId).also { adminsKnown[chatId] = java.util.Optional.ofNullable(it) }
+
+    private suspend fun readAdmins(ctx: Context, repo: AlphaCoreRepository, chatId: String): ChatLook? = withContext(Dispatchers.IO) {
         val look = ChatLook.parse(runCatching { repo.chatLook(chatId) }.getOrNull()) ?: return@withContext null
         val ref = look.photoRef
         val hash = look.photoHash

@@ -195,7 +195,12 @@ fun AlphaTheme(
             if (navigationScrim) {
                 Box(Modifier.fillMaxSize(), propagateMinConstraints = true) {
                     content()
-                    NavigationBarScrim(alphaColors.bgBottom, Modifier.matchParentSize())
+                    // Over a navigation host only window-wide requests (an editor) are
+                    // drawn here: its screens draw their own strips.
+                    NavigationBarScrim(
+                        { SystemBars.navColor ?: if (SystemBars.screensDrawOwnScrim) Color.Transparent else alphaColors.bgBottom },
+                        Modifier.matchParentSize(),
+                    )
                 }
             } else {
                 content()

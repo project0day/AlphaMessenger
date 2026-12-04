@@ -1,5 +1,6 @@
 package com.alphamessenger.ui.chat
 
+import com.alphamessenger.ui.chat.bubbles.BubbleTokens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -155,11 +156,11 @@ fun GroupAvatarLayer(
                 if (bitmap != null) {
                     Image(bitmap, null, contentScale = ContentScale.Crop, modifier = Modifier.size(AVATAR).clip(CircleShape))
                 } else {
-                    Text(shown.senderInitial ?: "?", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(shown.senderInitial ?: "?", color = Color.White, fontSize = BubbleTokens.groupAvatarInitialSp.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
     }
 }
 
-private val AVATAR = 32.dp
+private val AVATAR = BubbleTokens.groupAvatar

@@ -3,6 +3,9 @@ package com.alphamessenger.ui.chat
 import com.alphamessenger.ui.icons.AlphaIcons
 import android.content.ClipData
 import com.alphamessenger.ui.components.avatarBackdrop
+import com.alphamessenger.ui.components.RoundAction
+import com.alphamessenger.ui.components.RoundActionSpec
+import com.alphamessenger.ui.components.RoundActionsRow
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.annotation.StringRes
@@ -52,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.launch
 import com.alphamessenger.ui.profile.LoopingVideoAvatar
 import coil3.request.ImageRequest
 import com.alphamessenger.R
@@ -245,6 +249,8 @@ fun ProfileScreen(
     secret: Boolean = false,
     /** An assistant on this phone: no presence, key or block — it is not a person. */
     isBot: Boolean = false,
+    /** A group: its sheet past the name (faces, sound, invite, leave). */
+    group: GroupSheetModel? = null,
     onMessage: () -> Unit = {},
     /** null = no button: the person's privacy rules don't let us call. */
     onVoiceCall: (() -> Unit)? = {},
@@ -257,6 +263,15 @@ fun ProfileScreen(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // The action starts at once while the sheet slides away; dropping the sheet
+    // window outright would flash the bare list before the next screen.
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val thenClose: (() -> Unit) -> () -> Unit = { action ->
+        {
+            action()
+            scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+        }
+    }
 
     com.alphamessenger.ui.components.AlphaSheet(
         onDismissRequest = onDismiss,
@@ -284,13 +299,14 @@ fun ProfileScreen(
             subtitle = subtitle,
             secret = secret,
             isBot = isBot,
+            group = group?.let { GroupSheetModel(it.info, it.onToggleMute, thenClose(it.onInvite), thenClose(it.onLeave)) },
             // peer keeps the status LINE only — no dot on the avatar.
             showAvatarDot = false,
             modifier = Modifier.navigationBarsPadding(),
-            onMessage = onMessage,
-            onVoiceCall = onVoiceCall,
-            onVideoCall = onVideoCall,
-            onInfo = onInfo,
+            onMessage = thenClose(onMessage),
+            onVoiceCall = onVoiceCall?.let(thenClose),
+            onVideoCall = onVideoCall?.let(thenClose),
+            onInfo = thenClose(onInfo),
             onDeleteChat = onDeleteChat,
             onDeleteChatForBoth = onDeleteChatForBoth,
             onBlock = onBlock,
@@ -333,6 +349,7 @@ fun ProfileContent(
     subtitle: String? = null,
     secret: Boolean = false,
     isBot: Boolean = false,
+    group: GroupSheetModel? = null,
     modifier: Modifier = Modifier,
     onMessage: () -> Unit = {},
     onVoiceCall: (() -> Unit)? = {},
@@ -367,6 +384,7 @@ fun ProfileContent(
             secret = secret,
             isBot = isBot,
             isGroup = groupSubtitle != null,
+            subtitleLead = if (group?.info?.faces.isNullOrEmpty()) null else ({ FacesStack(group!!.info!!.faces, colors, onInfo) }),
         )
         val isGroup = groupSubtitle != null
 
@@ -374,10 +392,12 @@ fun ProfileContent(
             Spacer(Modifier.height(10.dp))
             if (isSelf) {
                 SelfActions(colors, onChangeCover, onChangeAvatar, onSetStatus, onEditName)
+            } else if (group != null && isGroup) {
+                GroupSheetBody(group, colors, onChat = onMessage, onInfo = onInfo)
             } else if (isSaved || isGroup || isBot) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ActionSquare(AlphaIcons.Outlined.ChatBubbleOutline, stringResource(R.string.profile_action_message), colors, Modifier.weight(1f), onMessage)
-                    ActionSquare(AlphaIcons.Outlined.Info, stringResource(R.string.profile_action_info), colors, Modifier.weight(1f), onInfo)
+                RoundActionsRow(2) { w ->
+                    RoundAction(RoundActionSpec(AlphaIcons.Outlined.ChatBubbleOutline, stringResource(if (isGroup) R.string.profile_action_chat else R.string.profile_action_message), onMessage), colors, w)
+                    RoundAction(RoundActionSpec(AlphaIcons.Outlined.Info, stringResource(R.string.profile_action_info), onInfo), colors, w)
                 }
             } else {
                 ProfileActions(colors, onMessage, onVoiceCall, onVideoCall, onInfo)
@@ -490,6 +510,8 @@ private fun ProfileHeader(
     secret: Boolean = false,
     isBot: Boolean = false,
     isGroup: Boolean = false,
+    /** Drawn before the subtitle on its line (a group's member faces). */
+    subtitleLead: (@Composable () -> Unit)? = null,
 ) {
     val grad = remember(avatarSeed, isSaved, colors.accent) {
         if (isSaved) colors.accent to colors.accent.copy(alpha = 0.55f).compositeOver(Color(0xFF101418))
@@ -624,7 +646,10 @@ private fun ProfileHeader(
         // ONE indicator: a single dot (custom colour overrides presence) + the
         // status text (custom text if set, otherwise the preset label).
         if (subtitleOverride != null) {
-            Text(subtitleOverride, color = colors.textSecondary, fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                subtitleLead?.invoke()
+                Text(subtitleOverride, color = colors.textSecondary, fontSize = 13.sp)
+            }
         } else if (isSaved) {
             Text(stringResource(R.string.saved_subtitle), color = colors.textSecondary, fontSize = 13.sp)
         } else Row(verticalAlignment = Alignment.CenterVertically) {
@@ -660,15 +685,13 @@ private fun ProfileActions(
     onVideoCall: (() -> Unit)?,
     onInfo: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        ActionSquare(AlphaIcons.Outlined.ChatBubbleOutline, stringResource(R.string.profile_action_message), colors, Modifier.weight(1f), onMessage)
-        onVoiceCall?.let { ActionSquare(AlphaIcons.Outlined.Call, stringResource(R.string.profile_action_call), colors, Modifier.weight(1f), it) }
-        onVideoCall?.let { ActionSquare(AlphaIcons.Outlined.Videocam, stringResource(R.string.perm_video), colors, Modifier.weight(1f), it) }
-        ActionSquare(AlphaIcons.Outlined.Info, stringResource(R.string.profile_action_info), colors, Modifier.weight(1f), onInfo)
-    }
+    val specs = listOfNotNull(
+        RoundActionSpec(AlphaIcons.Outlined.ChatBubbleOutline, stringResource(R.string.profile_action_message), onMessage),
+        onVoiceCall?.let { RoundActionSpec(AlphaIcons.Outlined.Call, stringResource(R.string.profile_action_call), it) },
+        onVideoCall?.let { RoundActionSpec(AlphaIcons.Outlined.Videocam, stringResource(R.string.perm_video), it) },
+        RoundActionSpec(AlphaIcons.Outlined.Info, stringResource(R.string.profile_action_info), onInfo),
+    )
+    RoundActionsRow(specs.size) { w -> specs.forEach { RoundAction(it, colors, w) } }
 }
 
 /** Self actions — Edit profile / Change cover / Change avatar / Set status. */
@@ -680,14 +703,11 @@ private fun SelfActions(
     onSetStatus: () -> Unit,
     onEditName: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        ActionSquare(AlphaIcons.Outlined.Image, stringResource(R.string.common_cover), colors, Modifier.weight(1f), onChangeCover)
-        ActionSquare(AlphaIcons.Outlined.PhotoCamera, stringResource(R.string.common_avatar), colors, Modifier.weight(1f), onChangeAvatar)
-        ActionSquare(AlphaIcons.Outlined.MoodBad, stringResource(R.string.profile_action_status), colors, Modifier.weight(1f), onSetStatus)
-        ActionSquare(AlphaIcons.Outlined.Edit, stringResource(R.string.common_name), colors, Modifier.weight(1f), onEditName)
+    RoundActionsRow(4) { w ->
+        RoundAction(RoundActionSpec(AlphaIcons.Outlined.Image, stringResource(R.string.common_cover), onChangeCover), colors, w)
+        RoundAction(RoundActionSpec(AlphaIcons.Outlined.PhotoCamera, stringResource(R.string.common_avatar), onChangeAvatar), colors, w)
+        RoundAction(RoundActionSpec(AlphaIcons.Outlined.MoodBad, stringResource(R.string.profile_action_status), onSetStatus), colors, w)
+        RoundAction(RoundActionSpec(AlphaIcons.Outlined.Edit, stringResource(R.string.common_name), onEditName), colors, w)
     }
 }
 
@@ -777,28 +797,6 @@ private fun InfoRow(icon: ImageVector, label: String, value: String, colors: Alp
 }
 
 // --- Shared small pieces ---
-
-@Composable
-private fun ActionSquare(
-    icon: ImageVector,
-    label: String,
-    colors: AlphaColorScheme,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.bgTertiary)
-            .clickable(onClick = onClick)
-            .padding(vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(icon, contentDescription = label, tint = colors.accent)
-        Spacer(Modifier.height(6.dp))
-        Text(label, color = colors.textPrimary, fontSize = 11.sp, maxLines = 1)
-    }
-}
 
 @Composable
 private fun ProfileListRow(

@@ -80,7 +80,7 @@ class AlphaCoreRepository @Inject constructor(
 
     // --- Callback flows ---
 
-    private val _messageReceived = MutableSharedFlow<MessageInfo>(extraBufferCapacity = 64)
+    private val _messageReceived = MutableSharedFlow<MessageInfo>(extraBufferCapacity = 1024)
     val messageReceived: SharedFlow<MessageInfo> = _messageReceived.asSharedFlow()
 
     private val _deliveryUpdate = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64)
@@ -2163,9 +2163,16 @@ class AlphaCoreRepository @Inject constructor(
     private val chatInfos = java.util.concurrent.ConcurrentHashMap<String, ChatInfo>()
     fun chatInfoNow(chatId: String): ChatInfo? = chatInfos[chatId]
 
+    /** The chat's row as the core has it now (the cache above lags until the list reloads). */
+    suspend fun chatInfoFresh(chatId: String): ChatInfo? {
+        runCatching { listChats(includeRequests = true) }
+        return chatInfos[chatId]
+    }
+
     suspend fun listChats(includeRequests: Boolean = false): List<ChatInfo> = withContext(Dispatchers.IO) {
         val r = core.`listChats`()
         r.forEach { chatInfos[it.id] = it }
+        UnreadTotals.update(r)
         if (includeRequests) r else {
             val pending = chatRequests().mapTo(HashSet()) { it.chatId }
             if (pending.isEmpty()) r else r.filter { it.id !in pending }
@@ -2253,6 +2260,10 @@ class AlphaCoreRepository @Inject constructor(
         withContext(Dispatchers.IO) {
             core.`sendDelete`(chatId, messageId)
         }
+
+    /** Delete for everyone every message I wrote in the chat; how many. */
+    suspend fun deleteMyMessages(chatId: String): Int =
+        withContext(Dispatchers.IO) { core.`deleteMyMessages`(chatId).toInt() }
 
     /** Local-only delete ("for me") — bubble disappears, peers unaffected. */
     suspend fun deleteMessageLocal(messageId: String) =
@@ -2466,6 +2477,15 @@ class AlphaCoreRepository @Inject constructor(
     /** [chatId]'s messages of these kinds (the core's media_kind), newest first, whole history. */
     suspend fun chatMedia(chatId: String, kinds: List<String>, limit: Int = 2000, offset: Int = 0): List<uniffi.alphamessenger.MessageInfo> =
         withContext(Dispatchers.IO) { runCatching { core.`chatMedia`(chatId, kinds, limit.toUInt(), offset.toUInt()) }.getOrDefault(emptyList()) }
+
+    /** My reaction tags in [chatId] over its whole history, most used first. */
+    suspend fun reactionTags(chatId: String): List<Pair<String, Int>> = withContext(Dispatchers.IO) {
+        runCatching { core.`reactionTags`(chatId).chunked(2) { it[0] to (it[1].toIntOrNull() ?: 0) } }.getOrDefault(emptyList())
+    }
+
+    /** The messages I tagged with [emoji], newest first, with the rows that fold into them. */
+    suspend fun taggedMessages(chatId: String, emoji: String, limit: Int = 1000, offset: Int = 0): List<uniffi.alphamessenger.MessageInfo> =
+        withContext(Dispatchers.IO) { runCatching { core.`taggedMessages`(chatId, emoji, limit.toUInt(), offset.toUInt()) }.getOrDefault(emptyList()) }
 
     suspend fun messagesByIds(ids: List<String>): List<uniffi.alphamessenger.MessageInfo> =
         withContext(Dispatchers.IO) { if (ids.isEmpty()) emptyList() else runCatching { core.`messagesByIds`(ids) }.getOrDefault(emptyList()) }

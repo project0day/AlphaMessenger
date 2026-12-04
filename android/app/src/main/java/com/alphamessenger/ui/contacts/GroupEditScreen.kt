@@ -83,7 +83,9 @@ fun GroupEditScreen(
     var page by rememberSaveable { mutableStateOf(GroupPage.MAIN) }
     BackHandler(enabled = page != GroupPage.MAIN) { page = GroupPage.MAIN }
     val back: () -> Unit = { if (page == GroupPage.MAIN) onBack() else page = GroupPage.MAIN }
-    when (page) {
+    // A page left for a sub-page keeps its saved state (scroll, typed text) for the way back.
+    val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    pages.SaveableStateProvider(page.name) { when (page) {
         GroupPage.MAIN -> EditMain(state, viewModel, onBack, onGroupGone, open = { page = it })
         GroupPage.COMMENTS -> state.channel?.let { cfg ->
             com.alphamessenger.ui.channel.CommentSettingsPage(cfg, AlphaTheme.colorScheme, back) { viewModel.setChannelCfg(it) }
@@ -99,7 +101,7 @@ fun GroupEditScreen(
         GroupPage.BLACKLIST -> BlacklistPage(state, viewModel, back)
         GroupPage.AUDIT -> AuditPage(state, back)
         GroupPage.TRANSFER -> TransferPage(state, viewModel, back)
-    }
+    } }
 }
 
 // --- The look every member sees ---------------------------------------------

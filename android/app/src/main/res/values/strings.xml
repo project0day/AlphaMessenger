@@ -894,6 +894,14 @@ Nostr is used as transport.</string>
     <string name="chat_mute">Mute notifications</string>
     <string name="chat_scroll_to_top">Scroll to top</string>
     <string name="chat_clear_history">Clear history</string>
+    <string name="chat_delete_mine">Delete all my messages</string>
+    <string name="chat_delete_mine_body">Every message you sent in this group will be deleted for all members. This cannot be undone.</string>
+    <string name="chat_delete_mine_none">You have no messages in this group.</string>
+    <string name="chat_delete_mine_failed">Could not delete your messages.</string>
+    <plurals name="chat_delete_mine_done">
+        <item quantity="one">%1$d message deleted</item>
+        <item quantity="other">%1$d messages deleted</item>
+    </plurals>
     <string name="chat_delete_chat">Delete chat</string>
     <string name="chat_viewonce_viewed">Viewed</string>
     <string name="chat_viewonce_open">One-time view</string>
@@ -926,6 +934,11 @@ Nostr is used as transport.</string>
     <string name="chat_cancel_send">Cancel sending</string>
     <string name="chat_save_to_saved">Save to Saved Messages</string>
     <string name="chat_save_to_gallery">Save to gallery</string>
+    <string name="msg_filter_title">Message filter</string>
+    <string name="msg_filter_words">Hide messages with these words</string>
+    <string name="msg_filter_hint">Comma separated. Works in groups and channels; your own messages are never hidden.</string>
+    <string name="chat_copy_photo">Copy photo</string>
+    <string name="chat_photo_copied">Photo copied</string>
     <string name="chat_select">Select</string>
     <string name="chat_select_text">Select text</string>
     <string name="chat_reply_quote">Reply</string>
@@ -1032,7 +1045,6 @@ Nostr is used as transport.</string>
     <string name="chat_error_invite">Failed to invite: %1$s</string>
     <string name="chat_error_remove_member">Failed to remove: %1$s</string>
     <string name="chat_error_leave">Failed to leave: %1$s</string>
-    <string name="chat_error_clear_chat">Failed to clear chat: %1$s</string>
     <string name="media_document">Document</string>
     <string name="media_downloaded">Downloaded</string>
     <string name="common_open">Open</string>
@@ -1488,6 +1500,8 @@ Nostr is used as transport.</string>
     <string name="group_delete_confirm_text">The group will be deleted for all members. This cannot be undone.</string>
     <string name="group_add_members">Add members</string>
     <string name="group_action_add">Add</string>
+    <string name="group_action_invite">Invite</string>
+    <string name="group_leave_row">Leave group</string>
     <string name="group_action_link">Link</string>
     <string name="group_chat_open">Open</string>
     <string name="group_perm_all">All members</string>
@@ -2083,9 +2097,9 @@ Nostr is used as transport.</string>
     <!-- Own themes -->
     <string name="theme_custom_section">My themes</string>
     <string name="theme_custom_new">Own</string>
-    <string name="theme_custom_hint">Tap your theme again to change it; hold to delete</string>
+    <string name="theme_custom_hint">Tap a theme to try it on; hold yours to delete</string>
     <string name="theme_editor_title">Own theme</string>
-    <string name="theme_editor_presets">Starting points</string>
+    <string name="theme_editor_presets">Collection</string>
     <string name="theme_editor_base">Base</string>
     <string name="theme_base_dark">Dark</string>
     <string name="theme_base_light">Light</string>
@@ -2119,8 +2133,8 @@ Nostr is used as transport.</string>
     <string name="theme_preset_lavender">Lavender</string>
     <string name="theme_preset_sand">Sand</string>
     <!-- Chat looks -->
-    <string name="look_menu">Chat theme</string>
-    <string name="look_title_mine">Chat theme</string>
+    <string name="look_menu">Chat background</string>
+    <string name="look_title_mine">Chat background</string>
     <string name="look_title_channel">Channel look</string>
     <string name="look_title_group">Group look</string>
     <string name="look_admin_row">Look</string>
@@ -2249,6 +2263,10 @@ Nostr is used as transport.</string>
     <string name="owner_delete_body_group">“%1$s” will be deleted for all members. To hand it over instead, open the group’s info.</string>
     <string name="music_shuffle">Shuffle</string>
     <string name="music_repeat">Repeat</string>
+    <string name="music_sleep">Sleep timer</string>
+    <string name="music_sleep_off">Off</string>
+    <string name="music_sleep_min">%1$d min</string>
+    <string name="music_sleep_left">Stops in %1$s</string>
     <string name="history_newcomers">History for newcomers</string>
     <string name="history_newcomers_group_hint">New members see the latest 100 messages</string>
     <string name="history_newcomers_channel_hint">New subscribers see the latest 100 posts with comments</string>
@@ -2964,4 +2982,11 @@ Nostr is used as transport.</string>
     <string name="profile_action_qr">QR code</string>
     <string name="verify_state_verified">Verified</string>
     <string name="verify_state_unverified">Not verified</string>
+    <string name="common_apply">Apply</string>
+    <string name="wp_photo_title">Photo background</string>
+    <string name="wp_dim">Dimming</string>
+    <string name="wp_blur">Blur</string>
+    <string name="wp_photo_tune">Dimming and blur</string>
+    <string name="theme_preview_chat">Chat</string>
+    <string name="theme_preview_home">Home</string>
 </resources>

@@ -79,7 +79,7 @@ class ThemeViewModel @Inject constructor(
 
     /** The theme in effect: an explicit choice, else the day or night one of the pair by the device's mode. */
     private val resolved = kotlinx.coroutines.flow.combine(dataStore.data, systemDark) { prefs, dark ->
-        val customs = parseCustomThemes(prefs[KEY_CUSTOM_THEMES])
+        val customs = wearable(prefs)
         val custom = prefs[KEY_ACTIVE_CUSTOM]?.let { id -> customs.firstOrNull { it.id == id } }
         val variant = prefs[KEY_THEME_VARIANT]?.let { runCatching { AlphaThemeVariant.valueOf(it) }.getOrDefault(AlphaThemeVariant.DEFAULT) }
         when {
@@ -135,7 +135,7 @@ class ThemeViewModel @Inject constructor(
     private fun slotName(prefs: Preferences, key: Preferences.Key<String>, fallback: AlphaThemeVariant): String {
         val v = prefs[key].orEmpty()
         return when {
-            v.startsWith("c:") -> parseCustomThemes(prefs[KEY_CUSTOM_THEMES]).firstOrNull { it.id == v.drop(2) }?.name
+            v.startsWith("c:") -> wearable(prefs).firstOrNull { it.id == v.drop(2) }?.name
             v.startsWith("v:") -> runCatching { AlphaThemeVariant.valueOf(v.drop(2)) }.getOrNull()?.displayName
             else -> null
         } ?: fallback.displayName
@@ -159,7 +159,7 @@ class ThemeViewModel @Inject constructor(
             dataStore.edit { prefs ->
                 // The theme being left is this user's one of its kind (it may predate the pair).
                 prefs[if (toNight) KEY_DAY_THEME else KEY_NIGHT_THEME] = leaving
-                val (variant, custom) = slotTheme(prefs[if (toNight) KEY_NIGHT_THEME else KEY_DAY_THEME], parseCustomThemes(prefs[KEY_CUSTOM_THEMES]), night = toNight)
+                val (variant, custom) = slotTheme(prefs[if (toNight) KEY_NIGHT_THEME else KEY_DAY_THEME], wearable(prefs), night = toNight)
                 if (custom != null) {
                     prefs[KEY_ACTIVE_CUSTOM] = custom.id
                 } else {
@@ -182,7 +182,7 @@ class ThemeViewModel @Inject constructor(
 
     /** The explicit theme on now goes into its slot of the pair ([overwrite] = false: only into an empty one). */
     private fun keepAsPair(prefs: androidx.datastore.preferences.core.MutablePreferences, overwrite: Boolean) {
-        val custom = prefs[KEY_ACTIVE_CUSTOM]?.let { id -> parseCustomThemes(prefs[KEY_CUSTOM_THEMES]).firstOrNull { it.id == id } }
+        val custom = prefs[KEY_ACTIVE_CUSTOM]?.let { id -> wearable(prefs).firstOrNull { it.id == id } }
         val variant = prefs[KEY_THEME_VARIANT]?.let { runCatching { AlphaThemeVariant.valueOf(it) }.getOrNull() }
         val (key, value) = when {
             custom != null -> kotlin.Pair(if (custom.isLight) KEY_DAY_THEME else KEY_NIGHT_THEME, "c:" + custom.id)
@@ -197,6 +197,9 @@ class ThemeViewModel @Inject constructor(
     init { viewModelScope.launch { dataStore.edit { keepAsPair(it, overwrite = false) } } }
 
     // ── Own themes ────────────────────────────────────────────────────
+
+    /** The themes that can be put on by id: the user's own, then the collection's. */
+    private fun wearable(prefs: Preferences): List<CustomTheme> = parseCustomThemes(prefs[KEY_CUSTOM_THEMES]) + CustomTheme.PRESETS
 
     /** Keep [t] (new or changed; at most 20) and put it on. */
     fun saveCustomTheme(t: CustomTheme) {
@@ -216,7 +219,7 @@ class ThemeViewModel @Inject constructor(
         viewModelScope.launch {
             dataStore.edit { prefs ->
                 prefs[KEY_ACTIVE_CUSTOM] = id
-                parseCustomThemes(prefs[KEY_CUSTOM_THEMES]).firstOrNull { it.id == id }
+                wearable(prefs).firstOrNull { it.id == id }
                     ?.let { prefs[if (it.isLight) KEY_DAY_THEME else KEY_NIGHT_THEME] = "c:" + id }
             }
         }
