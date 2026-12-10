@@ -1467,6 +1467,32 @@ internal open class UniffiVTableCallbackInterfaceAlphaMessengerCallback(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1541,6 +1567,8 @@ internal interface UniffiLib : Library {
     ): Byte
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_ban_member(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`npubOrHex`: RustBuffer.ByValue,`leafIndex`: Int,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_breaks_through_mute(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_broadcast_media(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`msgId`: RustBuffer.ByValue,`mlsRef`: RustBuffer.ByValue,`mediaType`: RustBuffer.ByValue,`caption`: RustBuffer.ByValue,`expiryMode`: RustBuffer.ByValue,`ttlSecs`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_broadcast_my_profile_now(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1567,14 +1595,20 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_channel_views(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`postIdsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_chat_attention(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_chat_ban(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_chat_is_post_quantum(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_chat_look(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_chat_media(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`kinds`: RustBuffer.ByValue,`limit`: Int,`offset`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_chat_member_count(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Int
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_chat_mute_exceptions(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_chat_no_store(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_chat_requests_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1705,6 +1739,8 @@ internal interface UniffiLib : Library {
     ): Byte
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_group_audit_log(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_group_bans(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_group_mute_until(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`npubOrHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_group_notices(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1745,6 +1781,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_join_request_profile(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`requesterNpub`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_latest_unread_reaction(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_leave_chat(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_link_accept(`ptr`: Pointer,`deviceName`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1775,6 +1813,10 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_lookup_backup_url(`ptr`: Pointer,`npubOrHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_maintain_all_chat_keys(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_maintain_chat_keys(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_mark_chat_read(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_mark_chat_read_through(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1782,6 +1824,8 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_mark_chat_unread(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_mark_message_read(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`messageId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_mark_reactions_seen(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`messageIds`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_mark_view_once_consumed(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1812,6 +1856,8 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_nostr_emoji_sets(`ptr`: Pointer,`input`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_note_peer_activity(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`senderId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_open_settings_file(`ptr`: Pointer,`kind`: RustBuffer.ByValue,`container`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_own_media_servers(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1911,6 +1957,8 @@ internal interface UniffiLib : Library {
     ): Int
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_room_members(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`room`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_seal_settings_file(`ptr`: Pointer,`kind`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`password`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_search_messages(`ptr`: Pointer,`query`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`chatId`: RustBuffer.ByValue,`sender`: RustBuffer.ByValue,`since`: RustBuffer.ByValue,`until`: RustBuffer.ByValue,`limit`: Int,`offset`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_secret_chat_accept(`ptr`: Pointer,`inviteId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1974,6 +2022,8 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_set_chat_ephemeral(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`seconds`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_set_chat_look(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`look`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_set_chat_mute_exceptions(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`exceptions`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_set_chat_no_store(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -2078,6 +2128,8 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_thread_summaries_json(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_transfer_ownership(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`npubOrHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_unban_member(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`npubOrHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_unlink_device(`ptr`: Pointer,`deviceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -2281,6 +2333,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_ban_member(
     ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_breaks_through_mute(
+    ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_broadcast_media(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_broadcast_my_profile_now(
@@ -2307,13 +2361,19 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_channel_views(
     ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_attention(
+    ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_ban(
+    ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_is_post_quantum(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_look(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_media(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_member_count(
+    ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_mute_exceptions(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_no_store(
     ): Short
@@ -2445,6 +2505,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_group_audit_log(
     ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_group_bans(
+    ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_group_mute_until(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_group_notices(
@@ -2485,6 +2547,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_join_request_profile(
     ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_latest_unread_reaction(
+    ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_leave_chat(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_link_accept(
@@ -2515,6 +2579,10 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_lookup_backup_url(
     ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_maintain_all_chat_keys(
+    ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_maintain_chat_keys(
+    ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_mark_chat_read(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_mark_chat_read_through(
@@ -2522,6 +2590,8 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_mark_chat_unread(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_mark_message_read(
+    ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_mark_reactions_seen(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_mark_view_once_consumed(
     ): Short
@@ -2552,6 +2622,8 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_nostr_emoji_sets(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_note_peer_activity(
+    ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_open_settings_file(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_own_media_servers(
     ): Short
@@ -2651,6 +2723,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_room_members(
     ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_seal_settings_file(
+    ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_search_messages(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_secret_chat_accept(
@@ -2714,6 +2788,8 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_set_chat_ephemeral(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_set_chat_look(
+    ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_set_chat_mute_exceptions(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_set_chat_no_store(
     ): Short
@@ -2818,6 +2894,8 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_thread_summaries_json(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_transfer_ownership(
+    ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_unban_member(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_unlink_device(
     ): Short
@@ -2980,6 +3058,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_ban_member() != 30102.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_breaks_through_mute() != 36442.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_broadcast_media() != 16530.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3019,7 +3100,13 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_channel_views() != 38450.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_attention() != 49993.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_ban() != 4172.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_is_post_quantum() != 62734.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_look() != 53406.toShort()) {
@@ -3029,6 +3116,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_member_count() != 61682.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_mute_exceptions() != 22999.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_chat_no_store() != 55743.toShort()) {
@@ -3226,6 +3316,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_group_audit_log() != 61606.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_group_bans() != 52333.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_group_mute_until() != 62715.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3286,6 +3379,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_join_request_profile() != 19229.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_latest_unread_reaction() != 47617.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_leave_chat() != 56824.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3331,6 +3427,12 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_lookup_backup_url() != 2769.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_maintain_all_chat_keys() != 64789.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_maintain_chat_keys() != 20801.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_mark_chat_read() != 37138.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3341,6 +3443,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_mark_message_read() != 38188.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_mark_reactions_seen() != 43895.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_mark_view_once_consumed() != 24215.toShort()) {
@@ -3386,6 +3491,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_note_peer_activity() != 1383.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_open_settings_file() != 22165.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_own_media_servers() != 34332.toShort()) {
@@ -3535,6 +3643,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_room_members() != 46386.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_seal_settings_file() != 41561.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_search_messages() != 54398.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3629,6 +3740,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_set_chat_look() != 54509.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_set_chat_mute_exceptions() != 47440.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_set_chat_no_store() != 61984.toShort()) {
@@ -3785,6 +3899,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_transfer_ownership() != 5340.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_unban_member() != 22662.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_unlink_device() != 18240.toShort()) {
@@ -4348,6 +4465,8 @@ public interface AlphaMessengerCoreInterface {
     
     fun `banMember`(`chatId`: kotlin.String, `npubOrHex`: kotlin.String, `leafIndex`: kotlin.UInt, `reason`: kotlin.String)
     
+    fun `breaksThroughMute`(`chatId`: kotlin.String, `messageId`: kotlin.String): kotlin.Boolean
+    
     fun `broadcastMedia`(`chatId`: kotlin.String, `msgId`: kotlin.String, `mlsRef`: kotlin.String, `mediaType`: kotlin.String, `caption`: kotlin.String?, `expiryMode`: kotlin.String?, `ttlSecs`: kotlin.UInt?)
     
     fun `broadcastMyProfileNow`()
@@ -4374,13 +4493,19 @@ public interface AlphaMessengerCoreInterface {
     
     fun `channelViews`(`chatId`: kotlin.String, `postIdsJson`: kotlin.String): kotlin.String
     
+    fun `chatAttention`(`chatId`: kotlin.String): ChatAttention
+    
     fun `chatBan`(`chatId`: kotlin.String): kotlin.String
+    
+    fun `chatIsPostQuantum`(`chatId`: kotlin.String): kotlin.Boolean
     
     fun `chatLook`(`chatId`: kotlin.String): kotlin.String
     
     fun `chatMedia`(`chatId`: kotlin.String, `kinds`: List<kotlin.String>, `limit`: kotlin.UInt, `offset`: kotlin.UInt): List<MessageInfo>
     
     fun `chatMemberCount`(`chatId`: kotlin.String): kotlin.UInt
+    
+    fun `chatMuteExceptions`(`chatId`: kotlin.String): ChatMuteExceptions
     
     fun `chatNoStore`(`chatId`: kotlin.String): kotlin.Boolean
     
@@ -4521,6 +4646,8 @@ public interface AlphaMessengerCoreInterface {
     
     fun `groupAuditLog`(`chatId`: kotlin.String): kotlin.String
     
+    fun `groupBans`(`chatId`: kotlin.String): kotlin.String
+    
     fun `groupMuteUntil`(`chatId`: kotlin.String, `npubOrHex`: kotlin.String): kotlin.Long
     
     fun `groupNotices`(`chatId`: kotlin.String): kotlin.Boolean
@@ -4561,6 +4688,8 @@ public interface AlphaMessengerCoreInterface {
     
     fun `joinRequestProfile`(`chatId`: kotlin.String, `requesterNpub`: kotlin.String): kotlin.String
     
+    fun `latestUnreadReaction`(`chatId`: kotlin.String): kotlin.String
+    
     fun `leaveChat`(`chatId`: kotlin.String)
     
     fun `linkAccept`(`deviceName`: kotlin.String)
@@ -4591,6 +4720,10 @@ public interface AlphaMessengerCoreInterface {
     
     fun `lookupBackupUrl`(`npubOrHex`: kotlin.String): kotlin.String
     
+    fun `maintainAllChatKeys`(): kotlin.UInt
+    
+    fun `maintainChatKeys`(`chatId`: kotlin.String): kotlin.Boolean
+    
     fun `markChatRead`(`chatId`: kotlin.String)
     
     fun `markChatReadThrough`(`chatId`: kotlin.String, `messageId`: kotlin.String)
@@ -4598,6 +4731,8 @@ public interface AlphaMessengerCoreInterface {
     fun `markChatUnread`(`chatId`: kotlin.String)
     
     fun `markMessageRead`(`chatId`: kotlin.String, `messageId`: kotlin.String)
+    
+    fun `markReactionsSeen`(`chatId`: kotlin.String, `messageIds`: List<kotlin.String>)
     
     fun `markViewOnceConsumed`(`messageId`: kotlin.String)
     
@@ -4628,6 +4763,8 @@ public interface AlphaMessengerCoreInterface {
     fun `nostrEmojiSets`(`input`: kotlin.String): kotlin.String
     
     fun `notePeerActivity`(`chatId`: kotlin.String, `senderId`: kotlin.String): kotlin.String
+    
+    fun `openSettingsFile`(`kind`: kotlin.String, `container`: kotlin.ByteArray, `password`: kotlin.String): kotlin.ByteArray
     
     fun `ownMediaServers`(): List<kotlin.String>
     
@@ -4733,6 +4870,8 @@ public interface AlphaMessengerCoreInterface {
     
     fun `roomMembers`(`chatId`: kotlin.String, `room`: kotlin.String): kotlin.String
     
+    fun `sealSettingsFile`(`kind`: kotlin.String, `data`: kotlin.ByteArray, `password`: kotlin.String): kotlin.ByteArray
+    
     fun `searchMessages`(`query`: kotlin.String, `kind`: kotlin.String?, `chatId`: kotlin.String?, `sender`: kotlin.String?, `since`: kotlin.String?, `until`: kotlin.String?, `limit`: kotlin.UInt, `offset`: kotlin.UInt): List<SearchHit>
     
     fun `secretChatAccept`(`inviteId`: kotlin.String)
@@ -4796,6 +4935,8 @@ public interface AlphaMessengerCoreInterface {
     fun `setChatEphemeral`(`chatId`: kotlin.String, `seconds`: kotlin.UInt)
     
     fun `setChatLook`(`chatId`: kotlin.String, `look`: kotlin.String)
+    
+    fun `setChatMuteExceptions`(`chatId`: kotlin.String, `exceptions`: ChatMuteExceptions)
     
     fun `setChatNoStore`(`chatId`: kotlin.String, `enabled`: kotlin.Boolean)
     
@@ -4903,6 +5044,8 @@ public interface AlphaMessengerCoreInterface {
     fun `threadSummariesJson`(`chatId`: kotlin.String): kotlin.String
     
     fun `transferOwnership`(`chatId`: kotlin.String, `npubOrHex`: kotlin.String)
+    
+    fun `unbanMember`(`chatId`: kotlin.String, `npubOrHex`: kotlin.String)
     
     fun `unlinkDevice`(`deviceId`: kotlin.String)
     
@@ -5298,6 +5441,18 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     
     
 
+    override fun `breaksThroughMute`(`chatId`: kotlin.String, `messageId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_breaks_through_mute(
+        it, FfiConverterString.lower(`chatId`),FfiConverterString.lower(`messageId`),_status)
+}
+    }
+    )
+    }
+    
+
     
     @Throws(MessengerException::class)override fun `broadcastMedia`(`chatId`: kotlin.String, `msgId`: kotlin.String, `mlsRef`: kotlin.String, `mediaType`: kotlin.String, `caption`: kotlin.String?, `expiryMode`: kotlin.String?, `ttlSecs`: kotlin.UInt?)
         = 
@@ -5454,11 +5609,35 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     }
     
 
+    override fun `chatAttention`(`chatId`: kotlin.String): ChatAttention {
+            return FfiConverterTypeChatAttention.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_chat_attention(
+        it, FfiConverterString.lower(`chatId`),_status)
+}
+    }
+    )
+    }
+    
+
     override fun `chatBan`(`chatId`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_chat_ban(
+        it, FfiConverterString.lower(`chatId`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `chatIsPostQuantum`(`chatId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_chat_is_post_quantum(
         it, FfiConverterString.lower(`chatId`),_status)
 }
     }
@@ -5497,6 +5676,18 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     callWithPointer {
     uniffiRustCallWithError(MessengerException) { _status ->
     UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_chat_member_count(
+        it, FfiConverterString.lower(`chatId`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `chatMuteExceptions`(`chatId`: kotlin.String): ChatMuteExceptions {
+            return FfiConverterTypeChatMuteExceptions.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_chat_mute_exceptions(
         it, FfiConverterString.lower(`chatId`),_status)
 }
     }
@@ -6319,6 +6510,18 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     }
     
 
+    override fun `groupBans`(`chatId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_group_bans(
+        it, FfiConverterString.lower(`chatId`),_status)
+}
+    }
+    )
+    }
+    
+
     
     @Throws(MessengerException::class)override fun `groupMuteUntil`(`chatId`: kotlin.String, `npubOrHex`: kotlin.String): kotlin.Long {
             return FfiConverterLong.lift(
@@ -6566,6 +6769,18 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     }
     
 
+    override fun `latestUnreadReaction`(`chatId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_latest_unread_reaction(
+        it, FfiConverterString.lower(`chatId`),_status)
+}
+    }
+    )
+    }
+    
+
     
     @Throws(MessengerException::class)override fun `leaveChat`(`chatId`: kotlin.String)
         = 
@@ -6753,6 +6968,31 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     }
     
 
+    override fun `maintainAllChatKeys`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_maintain_all_chat_keys(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(MessengerException::class)override fun `maintainChatKeys`(`chatId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_maintain_chat_keys(
+        it, FfiConverterString.lower(`chatId`),_status)
+}
+    }
+    )
+    }
+    
+
     
     @Throws(MessengerException::class)override fun `markChatRead`(`chatId`: kotlin.String)
         = 
@@ -6796,6 +7036,18 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     uniffiRustCallWithError(MessengerException) { _status ->
     UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_mark_message_read(
         it, FfiConverterString.lower(`chatId`),FfiConverterString.lower(`messageId`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(MessengerException::class)override fun `markReactionsSeen`(`chatId`: kotlin.String, `messageIds`: List<kotlin.String>)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_mark_reactions_seen(
+        it, FfiConverterString.lower(`chatId`),FfiConverterSequenceString.lower(`messageIds`),_status)
 }
     }
     
@@ -6982,6 +7234,19 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_note_peer_activity(
         it, FfiConverterString.lower(`chatId`),FfiConverterString.lower(`senderId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(MessengerException::class)override fun `openSettingsFile`(`kind`: kotlin.String, `container`: kotlin.ByteArray, `password`: kotlin.String): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_open_settings_file(
+        it, FfiConverterString.lower(`kind`),FfiConverterByteArray.lower(`container`),FfiConverterString.lower(`password`),_status)
 }
     }
     )
@@ -7591,6 +7856,19 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     
 
     
+    @Throws(MessengerException::class)override fun `sealSettingsFile`(`kind`: kotlin.String, `data`: kotlin.ByteArray, `password`: kotlin.String): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_seal_settings_file(
+        it, FfiConverterString.lower(`kind`),FfiConverterByteArray.lower(`data`),FfiConverterString.lower(`password`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(MessengerException::class)override fun `searchMessages`(`query`: kotlin.String, `kind`: kotlin.String?, `chatId`: kotlin.String?, `sender`: kotlin.String?, `since`: kotlin.String?, `until`: kotlin.String?, `limit`: kotlin.UInt, `offset`: kotlin.UInt): List<SearchHit> {
             return FfiConverterSequenceTypeSearchHit.lift(
     callWithPointer {
@@ -7986,6 +8264,18 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     uniffiRustCallWithError(MessengerException) { _status ->
     UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_set_chat_look(
         it, FfiConverterString.lower(`chatId`),FfiConverterString.lower(`look`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(MessengerException::class)override fun `setChatMuteExceptions`(`chatId`: kotlin.String, `exceptions`: ChatMuteExceptions)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_set_chat_mute_exceptions(
+        it, FfiConverterString.lower(`chatId`),FfiConverterTypeChatMuteExceptions.lower(`exceptions`),_status)
 }
     }
     
@@ -8621,6 +8911,18 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     
 
     
+    @Throws(MessengerException::class)override fun `unbanMember`(`chatId`: kotlin.String, `npubOrHex`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_unban_member(
+        it, FfiConverterString.lower(`chatId`),FfiConverterString.lower(`npubOrHex`),_status)
+}
+    }
+    
+    
+
+    
     @Throws(MessengerException::class)override fun `unlinkDevice`(`deviceId`: kotlin.String)
         = 
     callWithPointer {
@@ -8846,6 +9148,42 @@ public object FfiConverterTypeAssistantConversation: FfiConverterRustBuffer<Assi
 
 
 
+data class ChatAttention (
+    var `firstUnread`: kotlin.String?, 
+    var `mentions`: List<kotlin.String>, 
+    var `reactions`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeChatAttention: FfiConverterRustBuffer<ChatAttention> {
+    override fun read(buf: ByteBuffer): ChatAttention {
+        return ChatAttention(
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ChatAttention) = (
+            FfiConverterOptionalString.allocationSize(value.`firstUnread`) +
+            FfiConverterSequenceString.allocationSize(value.`mentions`) +
+            FfiConverterSequenceString.allocationSize(value.`reactions`)
+    )
+
+    override fun write(value: ChatAttention, buf: ByteBuffer) {
+            FfiConverterOptionalString.write(value.`firstUnread`, buf)
+            FfiConverterSequenceString.write(value.`mentions`, buf)
+            FfiConverterSequenceString.write(value.`reactions`, buf)
+    }
+}
+
+
+
 data class ChatInfo (
     var `id`: kotlin.String, 
     var `chatType`: kotlin.String, 
@@ -8868,7 +9206,10 @@ data class ChatInfo (
     var `lastMessageUnplayed`: kotlin.Boolean, 
     var `memberCount`: kotlin.UInt, 
     var `myRole`: kotlin.String, 
-    var `channelSettings`: kotlin.String
+    var `channelSettings`: kotlin.String, 
+    var `unreadReactions`: kotlin.UInt = 0u, 
+    var `unreadReactionEmoji`: kotlin.String = "", 
+    var `unreadMentions`: kotlin.UInt = 0u
 ) {
     
     companion object
@@ -8902,6 +9243,9 @@ public object FfiConverterTypeChatInfo: FfiConverterRustBuffer<ChatInfo> {
             FfiConverterUInt.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
@@ -8927,7 +9271,10 @@ public object FfiConverterTypeChatInfo: FfiConverterRustBuffer<ChatInfo> {
             FfiConverterBoolean.allocationSize(value.`lastMessageUnplayed`) +
             FfiConverterUInt.allocationSize(value.`memberCount`) +
             FfiConverterString.allocationSize(value.`myRole`) +
-            FfiConverterString.allocationSize(value.`channelSettings`)
+            FfiConverterString.allocationSize(value.`channelSettings`) +
+            FfiConverterUInt.allocationSize(value.`unreadReactions`) +
+            FfiConverterString.allocationSize(value.`unreadReactionEmoji`) +
+            FfiConverterUInt.allocationSize(value.`unreadMentions`)
     )
 
     override fun write(value: ChatInfo, buf: ByteBuffer) {
@@ -8953,6 +9300,41 @@ public object FfiConverterTypeChatInfo: FfiConverterRustBuffer<ChatInfo> {
             FfiConverterUInt.write(value.`memberCount`, buf)
             FfiConverterString.write(value.`myRole`, buf)
             FfiConverterString.write(value.`channelSettings`, buf)
+            FfiConverterUInt.write(value.`unreadReactions`, buf)
+            FfiConverterString.write(value.`unreadReactionEmoji`, buf)
+            FfiConverterUInt.write(value.`unreadMentions`, buf)
+    }
+}
+
+
+
+data class ChatMuteExceptions (
+    var `mentions`: kotlin.Boolean, 
+    var `replies`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeChatMuteExceptions: FfiConverterRustBuffer<ChatMuteExceptions> {
+    override fun read(buf: ByteBuffer): ChatMuteExceptions {
+        return ChatMuteExceptions(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ChatMuteExceptions) = (
+            FfiConverterBoolean.allocationSize(value.`mentions`) +
+            FfiConverterBoolean.allocationSize(value.`replies`)
+    )
+
+    override fun write(value: ChatMuteExceptions, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`mentions`, buf)
+            FfiConverterBoolean.write(value.`replies`, buf)
     }
 }
 
@@ -9620,7 +10002,8 @@ enum class MessageType {
     DELETE,
     DISAPPEARING,
     MEDIA,
-    READ_SIGNAL;
+    READ_SIGNAL,
+    GROUP_UPDATE;
     companion object
 }
 

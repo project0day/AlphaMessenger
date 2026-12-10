@@ -161,7 +161,7 @@ fun ChatPickerSheet(
                                 .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            PickAvatar(chat, nameOf(chat), profiles, 26.dp)
+                            PickAvatar(chat, nameOf(chat), profiles, 26.dp, isChannel(chat))
                             Spacer(Modifier.width(6.dp))
                             Text(nameOf(chat), color = colors.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthInMax(140.dp))
@@ -206,7 +206,7 @@ fun ChatPickerSheet(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Box {
-                                PickAvatar(chat, nameOf(chat), profiles, 52.dp)
+                                PickAvatar(chat, nameOf(chat), profiles, 52.dp, isChannel(chat))
                                 if (on) CheckMark(colors, Modifier.align(Alignment.BottomEnd))
                             }
                             Spacer(Modifier.height(4.dp))
@@ -240,7 +240,7 @@ fun ChatPickerSheet(
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        PickAvatar(chat, nameOf(chat), profiles, 44.dp)
+                        PickAvatar(chat, nameOf(chat), profiles, 44.dp, isChannel(chat))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(nameOf(chat), color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium,
@@ -362,6 +362,7 @@ private fun PickAvatar(
     name: String,
     profiles: Map<String, Pair<String, String>>,
     size: Dp,
+    channel: Boolean = false,
 ) {
     val isSaved = chat.id == "saved_messages_local"
     val grad = remember(chat.id) { avatarGradientFor(chat.id) }
@@ -376,7 +377,7 @@ private fun PickAvatar(
                 model = java.io.File(path), contentDescription = null, contentScale = ContentScale.Crop,
                 modifier = Modifier.size(size).clip(CircleShape),
             )
-            chat.chatType == "group" -> com.alphamessenger.ui.components.GroupAvatarPlaceholder(Modifier.size(size))
+            chat.chatType == "group" -> com.alphamessenger.ui.components.GroupAvatarPlaceholder(chat.id, channel, Modifier.size(size))
             else -> Text(com.alphamessenger.ui.components.avatarInitial(name), color = Color.White,
                 fontSize = (size.value * 0.38f).sp, fontWeight = FontWeight.SemiBold)
         }

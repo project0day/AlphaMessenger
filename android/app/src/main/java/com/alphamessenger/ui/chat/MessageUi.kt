@@ -47,6 +47,8 @@ data class MessageUi(
     val timerSeconds: Int? = null,
     /** Non-null when this row is an invitation to a secret chat: its invite id. */
     val secretInvite: String? = null,
+    /** Non-null when this row is a change to the group (rendered as a centred chip). */
+    val groupUpdate: GroupUpdate? = null,
     val isEphemeral: Boolean = false,
     val ephemeralExpiry: String? = null,
     val replyTo: ReplyInfo? = null,
@@ -210,29 +212,25 @@ fun parseStoryReply(content: String?): Pair<StoryQuote, String>? {
     return quote to (if (nl < 0) "" else rest.substring(nl + 1))
 }
 
-// A group event (left, banned) told to everyone: the sender's phone sends what
-// happened, not a sentence, and each phone words it in its own language.
+// A group event (left, banned) older phones sent as a chat message; changes to
+// a group are now typed rows of its history (see [GroupUpdate]).
 val NOTICE_MARK: String = Char(2) + "NTC" + Char(2)
 
-fun buildLeaveNotice(name: String): String =
-    NOTICE_MARK + org.json.JSONObject().put("k", "leave").put("n", name).toString()
-
-fun buildBanNotice(name: String, reason: String?): String =
-    NOTICE_MARK + org.json.JSONObject().put("k", "ban").put("n", name)
-        .apply { reason?.takeIf { it.isNotBlank() }?.let { put("r", it.trim()) } }.toString()
-
-/** The notice in this phone's language, or null if [content] is not one. */
-fun noticeText(content: String?, s: Strings): String? {
+/** An old-style group notice as a history row, or null if [content] is not one. */
+fun legacyGroupUpdate(content: String?, outgoing: Boolean): GroupUpdate? {
     if (content == null || !content.startsWith(NOTICE_MARK)) return null
     val o = runCatching { org.json.JSONObject(content.substring(NOTICE_MARK.length)) }.getOrNull() ?: return null
     val name = o.optString("n")
     return when (o.optString("k")) {
-        "leave" -> s.get(R.string.leave_group_message, name)
-        "ban" -> o.optString("r").takeIf { it.isNotBlank() }?.let { s.get(R.string.ban_notice_reason, name, it) }
-            ?: s.get(R.string.ban_notice, name)
+        "leave" -> GroupUpdate("leave", bySelf = outgoing, toSelf = false, byName = name, toName = "")
+        "ban" -> GroupUpdate("ban_legacy", bySelf = false, toSelf = false, byName = "", toName = name)
         else -> null
     }
 }
+
+/** The notice in this phone's language, or null if [content] is not one. */
+fun noticeText(content: String?, s: Strings): String? =
+    legacyGroupUpdate(content, outgoing = false)?.let { groupUpdateText(it, s) }
 
 /** Parse a timer-control message → seconds (0 = off), or null if not one. */
 fun parseTimerControl(content: String?): Int? {
@@ -245,8 +243,8 @@ fun parseTimerControl(content: String?): Int? {
  *  Resolves through [Strings] on each access so an in-app locale switch is
  *  picked up on the next conversion. */
 class MessageUiLabels(private val s: Strings) {
-    /** A group event (left, banned) in this phone's language, or null. */
-    fun notice(content: String?): String? = noticeText(content, s)
+    /** A change to a group in this phone's language. */
+    fun groupUpdate(u: GroupUpdate): String = groupUpdateText(u, s)
     /** "You" — own-message sender label. */
     val you: String get() = s.get(R.string.notif_you)
     /** Quote of a story in a reply to it. */
@@ -364,9 +362,15 @@ fun MessageInfo.toMessageUi(ownId: String, labels: MessageUiLabels): MessageUi {
         )
     }
 
-    // A group event: worded here, it keeps the emoji the chat draws as a system chip.
-    labels.notice(this.content)?.let { text ->
-        return MessageUi(id = id, text = text, timestamp = createdAt, isOutgoing = isOwn, senderId = senderId)
+    // A change to the group: a typed row, worded for this reader.
+    val update = if (msgType == MessageType.GROUP_UPDATE) parseGroupUpdate(this.content)
+        else legacyGroupUpdate(this.content, isOwn)
+    if (update != null || msgType == MessageType.GROUP_UPDATE) {
+        val u = update ?: GroupUpdate("settings", bySelf = false, toSelf = false, byName = "", toName = "")
+        return MessageUi(
+            id = id, text = labels.groupUpdate(u), timestamp = createdAt,
+            isOutgoing = u.bySelf, senderId = senderId, groupUpdate = u,
+        )
     }
 
     // Disappearing-timer control message → render as a centered system notice
@@ -770,11 +774,12 @@ fun List<MessageUi>.withRunFlags(): List<MessageUi> {
         val msg = this[i]
         val prev = if (i > 0) this[i - 1] else null
         val next = if (i < size - 1) this[i + 1] else null
-        // Same-sender + within 5 minutes (300s) of previous → consecutive.
-        val isConsecutive = prev != null
+        // Same-sender + within 5 minutes (300s) of previous → consecutive. A group
+        // change is a row of its own, never part of a sender's run.
+        val isConsecutive = prev != null && msg.groupUpdate == null && prev.groupUpdate == null
             && prev.senderId == msg.senderId
             && secondsBetween(prev.timestamp, msg.timestamp) <= 300L
-        val isLast = next == null
+        val isLast = next == null || msg.groupUpdate != null || next.groupUpdate != null
             || next.senderId != msg.senderId
             || secondsBetween(msg.timestamp, next.timestamp) > 300L
         out.add(msg.copy(isConsecutive = isConsecutive, isLastInRun = isLast))

@@ -112,6 +112,13 @@ fun PrivacyScreen(
                     viewModel.setNotifPreview(key)
                 }
             }
+            OptionDivider()
+            OptionSwitchRow(
+                title = stringResource(R.string.notif_reactions_title),
+                subtitle = stringResource(R.string.notif_reactions_desc),
+                checked = uiState.notifReactions,
+                onCheckedChange = { viewModel.setNotifReactions(it) },
+            )
         }
 
         // --- What others see ---

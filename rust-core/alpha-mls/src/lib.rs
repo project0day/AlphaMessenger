@@ -36,7 +36,8 @@ pub mod provider;
 pub mod session;
 
 // Re-export the most commonly used types at the crate root.
-pub use credential::{AlphaCredential, DEFAULT_CIPHERSUITE, DEFAULT_CIPHERSUITE_ID};
+pub use credential::{key_package_suite, AlphaCredential, DEFAULT_CIPHERSUITE, DEFAULT_CIPHERSUITE_ID, HYBRID_CIPHERSUITE, SUPPORTED_CIPHERSUITES};
+pub use openmls_traits::types::Ciphersuite;
 pub use error::MlsError;
 pub use epoch_manager::{EpochGap, EpochTracker};
 pub use group::AlphaGroup;
@@ -91,11 +92,9 @@ mod stage_a_tests {
             "Stock crypto provider must support our default ciphersuite"
         );
 
-        // Must NOT include any custom ciphersuite (there are only 3 supported)
-        assert_eq!(
-            supported.len(), 3,
-            "Stock openmls_rust_crypto supports exactly 3 ciphersuites (no custom additions)"
-        );
+        // Only registered suites: the three stock ones plus the X-Wing hybrid (via libcrux HPKE).
+        assert!(supported.contains(&crate::HYBRID_CIPHERSUITE), "the hybrid suite must be supported");
+        assert_eq!(supported.len(), 4, "three stock suites and the X-Wing hybrid, nothing custom");
     }
 
     // A1: AlphaMlsProvider uses stock crypto + SQLCipher storage
@@ -520,7 +519,7 @@ mod leaf_binding_tests {
     }
 
     fn kp(w: &Who) -> KeyPackage {
-        AlphaKeyPackage::generate(&w.provider, &w.signer, w.cred.credential_with_key().unwrap())
+        AlphaKeyPackage::generate(crate::DEFAULT_CIPHERSUITE, &w.provider, &w.signer, w.cred.credential_with_key().unwrap())
             .unwrap().key_package().clone()
     }
 
@@ -534,7 +533,7 @@ mod leaf_binding_tests {
     }
 
     fn group_of(owner: &Who) -> AlphaGroup {
-        AlphaGroup::create_group(&owner.provider, &owner.signer, owner.cred.credential_with_key().unwrap()).unwrap()
+        AlphaGroup::create_group(&owner.provider, &owner.signer, owner.cred.credential_with_key().unwrap(), crate::DEFAULT_CIPHERSUITE).unwrap()
     }
 
     /// Commit + Welcome made without our own add-time check, as a modified
@@ -554,7 +553,7 @@ mod leaf_binding_tests {
         let (_, bob_signer) = AlphaCredential::generate(b"").unwrap();
         let bob_old = AlphaCredential::new(b"bob-old-build", &bob_signer).unwrap();
         bob_old.store_signer(bob_provider.storage()).unwrap();
-        let bob_kp = AlphaKeyPackage::generate(&bob_provider, &bob_signer, bob_old.credential_with_key().unwrap())
+        let bob_kp = AlphaKeyPackage::generate(crate::DEFAULT_CIPHERSUITE, &bob_provider, &bob_signer, bob_old.credential_with_key().unwrap())
             .unwrap().key_package().clone();
 
         let mut a = group_of(&alice);
@@ -663,9 +662,9 @@ mod secret_chat_tests {
         let mut bob = account(b"bob");
         let (ka, kb) = (nostr::Keys::generate(), nostr::Keys::generate());
 
-        let gid = alice.create_group_as(Persona::generate_bound(&ka).unwrap()).unwrap();
+        let gid = alice.create_group_as(Persona::generate_bound(&ka).unwrap(), crate::DEFAULT_CIPHERSUITE).unwrap();
         let bob_persona = Persona::generate_bound(&kb).unwrap();
-        let kp = bob.generate_key_package_as(&bob_persona).unwrap().key_package_bytes().unwrap();
+        let kp = bob.generate_key_package_as(&bob_persona, crate::DEFAULT_CIPHERSUITE).unwrap().key_package_bytes().unwrap();
         assert!(matches!(leaf_binding::key_package_owner(&kp), Some(LeafVerdict::Bound(_))));
 
         let (_, welcome) = alice.add_member_to_group(&gid, &kp).unwrap();
@@ -718,7 +717,7 @@ mod linked_device_tests {
         assert_eq!(other.join_chat(&welcome).unwrap(), direct);
         let group = first.create_group().unwrap();
 
-        let kept = second.generate_last_resort_key_package(None).unwrap().key_package_bytes().unwrap();
+        let kept = second.generate_last_resort_key_package(None, crate::DEFAULT_CIPHERSUITE).unwrap().key_package_bytes().unwrap();
         let (commit, w1) = first.add_members_to_group(&direct, &[kept.clone()]).unwrap();
         assert!(matches!(other.receive(&direct, &commit).unwrap(), ReceivedMessage::Commit));
         let (_, w2) = first.add_members_to_group(&group, &[kept]).unwrap();
@@ -811,5 +810,52 @@ mod key_package_ownership_tests {
         let (gid, _, welcome) = alice.create_direct_chat(&kp).unwrap();
         assert_eq!(bob.join_chat(&welcome).unwrap(), gid);
         assert_eq!(bob.holds_key_package(&kp), Some(false));
+    }
+
+    /// A 1:1 chat on the post-quantum hybrid suite: the KeyPackage decides the suite,
+    /// the Welcome opens, messages go both ways and a self-update re-keys it.
+    #[test]
+    fn hybrid_direct_chat_round_trip() {
+        let new_session = |name: &[u8]| {
+            let (_, signer) = AlphaCredential::generate(name).unwrap();
+            let cred = AlphaCredential::new(name, &signer).unwrap();
+            MlsSessionManager::new(AlphaCryptoProvider::new(), signer, cred)
+        };
+        let mut alice = new_session(b"alice");
+        let mut bob = new_session(b"bob");
+
+        let kp = bob.generate_key_package_in(crate::HYBRID_CIPHERSUITE).unwrap().key_package_bytes().unwrap();
+        assert_eq!(crate::key_package_suite(&kp), Some(crate::HYBRID_CIPHERSUITE));
+
+        let (gid, _, welcome) = alice.create_direct_chat(&kp).unwrap();
+        assert_eq!(alice.group_ciphersuite(&gid), Some(crate::HYBRID_CIPHERSUITE));
+        assert_eq!(bob.join_chat(&welcome).unwrap(), gid);
+        assert_eq!(bob.group_ciphersuite(&gid), Some(crate::HYBRID_CIPHERSUITE));
+
+        let to_bob = alice.send(&gid, b"hi").unwrap();
+        match bob.receive(&gid, &to_bob).unwrap() {
+            crate::message::ReceivedMessage::Application { data, .. } => assert_eq!(data, b"hi"),
+            other => panic!("expected an application message, got {other:?}"),
+        }
+        let to_alice = bob.send(&gid, b"hello").unwrap();
+        match alice.receive(&gid, &to_alice).unwrap() {
+            crate::message::ReceivedMessage::Application { data, .. } => assert_eq!(data, b"hello"),
+            other => panic!("expected an application message, got {other:?}"),
+        }
+    }
+
+    /// A classic KeyPackage still makes a classic chat.
+    #[test]
+    fn classic_key_package_keeps_classic_suite() {
+        let new_session = |name: &[u8]| {
+            let (_, signer) = AlphaCredential::generate(name).unwrap();
+            let cred = AlphaCredential::new(name, &signer).unwrap();
+            MlsSessionManager::new(AlphaCryptoProvider::new(), signer, cred)
+        };
+        let mut alice = new_session(b"a");
+        let bob = new_session(b"b");
+        let kp = bob.generate_key_packages().unwrap().key_package_bytes().unwrap();
+        let (gid, _, _) = alice.create_direct_chat(&kp).unwrap();
+        assert_eq!(alice.group_ciphersuite(&gid), Some(crate::DEFAULT_CIPHERSUITE));
     }
 }

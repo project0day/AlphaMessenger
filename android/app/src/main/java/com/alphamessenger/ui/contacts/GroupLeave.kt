@@ -1,19 +1,12 @@
 package com.alphamessenger.ui.contacts
 
-import com.alphamessenger.R
 import com.alphamessenger.data.AlphaCoreRepository
-import com.alphamessenger.util.Strings
 
 /**
- * A member leaves a group or channel. A group gets a visible notice, sent while we
- * are still in it (a channel's feed does not); then we drop out and our copy is removed.
+ * We leave a group or channel: the core tells the members (a row of the group's
+ * history), then our copy is removed.
  */
-suspend fun leaveGroupChat(repository: AlphaCoreRepository, strings: Strings, chatId: String, isGroup: Boolean, isChannel: Boolean) {
-    if (isGroup && !isChannel) {
-        val myName = runCatching { repository.getMyProfile()?.displayName }.getOrNull().orEmpty()
-        val shown = myName.ifBlank { strings.get(R.string.chat_member_fallback) }
-        runCatching { repository.sendText(chatId, com.alphamessenger.ui.chat.buildLeaveNotice(shown)) }
-    }
+suspend fun leaveGroupChat(repository: AlphaCoreRepository, chatId: String) {
     runCatching { repository.leaveChat(chatId) }
     runCatching { repository.deleteChat(chatId) }
 }

@@ -102,6 +102,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -488,6 +489,7 @@ fun ChatScreen(
     val overlays = remember { ChatOverlays().apply { chatSearchQuery = searchQuery } }
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    StopScrollWhenLeft(listState)
     // GIFs start only when the list stands still (see GifPlayback).
     LaunchedEffect(listState) {
         androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }
@@ -1140,7 +1142,9 @@ fun ChatScreen(
         // a frame later) can leave the list parked mid-conversation. Snap to the
         // newest once, unless we're deep-linking to a specific message.
         if (isInitialFill) {
-            if (focusMessageId == null || viewModel.focusShown == focusMessageId) ScrollCoordinator.execute(listState, ScrollIntent.PinToBottom)
+            // Unread waiting: the list opens at it instead (ChatAttentionLayer).
+            val opensAtUnread = focusMessageId == null && viewModel.attention.value?.unreadFrom != null
+            if (!opensAtUnread && (focusMessageId == null || viewModel.focusShown == focusMessageId)) ScrollCoordinator.execute(listState, ScrollIntent.PinToBottom)
             return@LaunchedEffect
         }
         // Skip spurious re-triggers (same newest message).
@@ -1663,8 +1667,8 @@ fun ChatScreen(
             val rendered = state.messages.asReversed()
                 .filter { !it.hiddenInAlbum }
                 .let { if (isAssistant) com.alphamessenger.assistant.assistantRows(it, assistantShown, java.time.OffsetDateTime.now().toString()) else it }
-                // Join / leave / ban lines: never in a channel; in a group as its admins set.
-                .filter { m -> m.isMedia || !(channelMode || !state.showNotices) || !(m.text.startsWith("➕") || m.text.startsWith("↩️") || m.text.startsWith("🚫")) }
+                // Joins and leaves: never in a channel; in a group as its admins set.
+                .filter { m -> m.groupUpdate?.isMembership != true || !(channelMode || !state.showNotices) }
                 .filter { (it.id.substringBefore("#al") in heldHere) == scheduledMode }
                 // Scheduled view: ordered and dated by the time each will be SENT
                 // (the day dividers and the bubble time show the send time).
@@ -1747,7 +1751,7 @@ fun ChatScreen(
             val avatarRuns = remember(rendered, state.isGroup, channelMode) {
                 if (!state.isGroup || channelMode) emptyList()
                 else avatarRuns(rendered) { m ->
-                    !m.isOutgoing && m.callLog == null && m.secretInvite == null && m.timerSeconds == null &&
+                    !m.isOutgoing && m.groupUpdate == null && m.callLog == null && m.secretInvite == null && m.timerSeconds == null &&
                         (m.isMedia || !(m.text.startsWith("🚫") || m.text.startsWith("↩️") || m.text.startsWith("➕") || m.text.startsWith("🗑")))
                 }
             }
@@ -1796,8 +1800,9 @@ fun ChatScreen(
                     // index it does not hold yet stops at its edge, somewhere else.
                     val at = idx + typingLead
                     androidx.compose.runtime.snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > at }
-                    ScrollCoordinator.execute(listState, ScrollIntent.JumpTo(at))
-                    highlightedId = rendered[idx].id
+                    if (overlays.jumpOpensUnread) ScrollCoordinator.execute(listState, ScrollIntent.OpenAt(at))
+                    else { ScrollCoordinator.execute(listState, ScrollIntent.JumpTo(at)); highlightedId = rendered[idx].id }
+                    overlays.jumpOpensUnread = false
                     if (focusMessageId?.substringBefore("#al") == target) viewModel.focusShown = focusMessageId
                     jumpRequest = null
                 } else {
@@ -1805,6 +1810,8 @@ fun ChatScreen(
                     viewModel.revealMessage(target) { found ->
                         if (!found) {
                             jumpRequest = null
+                            overlays.jumpOpensUnread = false
+                            viewModel.jumpTargetGone(target)
                             if (focusMessageId?.substringBefore("#al") == target) viewModel.focusShown = focusMessageId
                             android.widget.Toast.makeText(chatCtx, chatCtx.getString(R.string.chat_jump_gone), android.widget.Toast.LENGTH_SHORT).show()
                         }
@@ -1997,19 +2004,11 @@ fun ChatScreen(
                         RecompProbe.hit(waveTag(msg))
                     }
                     TimeCompose(waveTag(msg)) {
-                    if (showDateDivider) {
+                    // Their height lets the avatar layer find where the bubble row starts.
+                    MessageHeadDividers(viewModel, msg.id, showDateDivider, colors) {
                         val day = MessageDayClassifier.label(msg.timestamp, dayLabels)
-                        // Its height lets the avatar layer find where the bubble row starts.
-                        Box(Modifier.onSizeChanged { AvatarLayerDividers.heightPx[msg.id] = it.height }) {
-                            DateDivider(label = if (scheduledMode) stringResource(R.string.schedule_divider, day) else day, colors = colors)
-                        }
-                    } else AvatarLayerDividers.heightPx.remove(msg.id)
-                    // Service notices (ban / leave / join / group-deleted) render
-                    // as a centered system chip, not a left/right bubble.
-                    val isServiceNotice = !msg.isMedia && (
-                        msg.text.startsWith("🚫") || msg.text.startsWith("↩️") ||
-                            msg.text.startsWith("➕") || msg.text.startsWith("🗑")
-                        )
+                        DateDivider(label = if (scheduledMode) stringResource(R.string.schedule_divider, day) else day, colors = colors)
+                    }
                     if (msg.assistantThinking != null) {
                         com.alphamessenger.assistant.AssistantThinkingRow(msg.assistantThinking, colors)
                     } else if (isAssistant && com.alphamessenger.assistant.liveGenOf(msg.id) != null) {
@@ -2050,8 +2049,8 @@ fun ChatScreen(
                         )
                     } else if (msg.timerSeconds != null) {
                         TimerNotice(text = msg.text, active = msg.timerSeconds > 0, colors = colors)
-                    } else if (isServiceNotice) {
-                        SystemNotice(text = msg.text, colors = colors)
+                    } else if (msg.groupUpdate != null) {
+                        GroupUpdateNotice(text = msg.text, action = msg.groupUpdate.action, colors = colors)
                     } else if (state.whispers[msg.id] != null || msg.whisperSecs != null || msg.isWhisper) {
                         // The row itself says it is a whisper, so the very first frame
                         // is right even before the whispers of the chat are read.
@@ -2273,7 +2272,7 @@ fun ChatScreen(
                                 peerName = state.peerDisplayName,
                             )
                         } else {
-                            E2eeNotice(isGroup = state.isGroup, colors = colors, isSaved = chatId == "saved_messages_local", isChannel = state.channel != null)
+                            E2eeNotice(chatId, viewModel, isGroup = state.isGroup, colors = colors, isSaved = chatId == "saved_messages_local", isChannel = state.channel != null)
                         }
                     }
                 }
@@ -2324,6 +2323,17 @@ fun ChatScreen(
                         .padding(end = 14.dp, bottom = 14.dp + underBarDp + navBarDp),
                 )
             }
+            if (!scheduledMode) ChatAttentionLayer(
+                viewModel = viewModel,
+                chatId = chatId,
+                listState = listState,
+                overlays = overlays,
+                focused = focusMessageId != null,
+                fabShown = !isAtBottom || newestEndHidden,
+                bottomPad = 14.dp + underBarDp + navBarDp,
+                colors = colors,
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
 
  // --- Floating sticky date badge ---
             // Shows the day of the TOPMOST visible message. reverseLayout=true → the
@@ -2957,6 +2967,22 @@ fun ChatScreen(
     }
 }
 
+/**
+ * A fling still running when another screen opens over the chat keeps the list moving
+ * under the slide: it stops the moment the chat stops being the screen in front.
+ */
+@Composable
+private fun StopScrollWhenLeft(listState: androidx.compose.foundation.lazy.LazyListState) {
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(owner, listState) {
+        owner.lifecycle.currentStateFlow.collect { state ->
+            if (!state.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && listState.isScrollInProgress) {
+                listState.stopScroll()
+            }
+        }
+    }
+}
+
 @Composable
 private fun ScrollToBottomFab(
     badge: Int,
@@ -3332,7 +3358,9 @@ private fun ChatTopBar(
                 .padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BackWithUnread(chatId = seed, colors = colors, onBack = onBack)
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(AlphaIcons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = colors.textPrimary)
+            }
             // Real peer avatar (if cached from a ProfileUpdate) wins over the
             // deterministic gradient placeholder. Coil decodes off the Main
             // thread + downsamples + caches — the old remember{ decodeFile }
@@ -3363,7 +3391,7 @@ private fun ChatTopBar(
                     com.alphamessenger.assistant.AssistantAvatar(38.dp)
                 } else if (isSaved) {
                     Icon(com.alphamessenger.ui.components.AlphaIcons.Vault, null, tint = Color.White, modifier = Modifier.size(22.dp))
-                } else if (isGroup) com.alphamessenger.ui.components.GroupAvatarPlaceholder(Modifier.matchParentSize())
+                } else if (isGroup) com.alphamessenger.ui.components.GroupAvatarPlaceholder(seed, channelMenu != null, Modifier.matchParentSize())
                 else Text(initial, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 if (!isSaved && avatarRequest != null) {
                     coil3.compose.AsyncImage(
@@ -3648,16 +3676,14 @@ private fun DateDivider(label: String, colors: AlphaColorScheme) {
  *. Reassures the user that messages &
  *  calls are E2EE and only chat participants can read them. */
 @Composable
-private fun E2eeNotice(isGroup: Boolean, colors: AlphaColorScheme, isSaved: Boolean = false, isChannel: Boolean = false) {
-    val text = if (isSaved) {
-        stringResource(R.string.chat_e2ee_saved)
-    } else if (isChannel) {
-        stringResource(R.string.chat_e2ee_channel)
-    } else if (isGroup) {
-        stringResource(R.string.chat_e2ee_group)
-    } else {
-        stringResource(R.string.chat_e2ee_direct)
-    }
+private fun E2eeNotice(chatId: String, viewModel: ChatViewModel, isGroup: Boolean, colors: AlphaColorScheme, isSaved: Boolean = false, isChannel: Boolean = false) {
+    val postQuantum by androidx.compose.runtime.produceState(false, chatId) { value = viewModel.repository.isPostQuantum(chatId) }
+    val text = stringResource(when {
+        isSaved -> R.string.chat_e2ee_saved
+        isChannel -> R.string.chat_e2ee_channel
+        isGroup -> if (postQuantum) R.string.chat_e2ee_group_pq else R.string.chat_e2ee_group
+        else -> if (postQuantum) R.string.chat_e2ee_direct_pq else R.string.chat_e2ee_direct
+    })
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.Center,
@@ -3931,7 +3957,7 @@ private fun ViewOnceViewerContent(
  * text so they read on any photo/gradient; without a wallpaper the
  *  theme colors are kept. */
 @Composable
-private fun serviceChip(bg: Color, fg: Color, overWallpaperFg: Color = Color.White): Pair<Color, Color> =
+internal fun serviceChip(bg: Color, fg: Color, overWallpaperFg: Color = Color.White): Pair<Color, Color> =
     if (com.alphamessenger.ui.theme.LocalChatWallpaper.current !is com.alphamessenger.ui.theme.ChatWallpaper.Default)
         Color.Black.copy(alpha = 0.40f) to overWallpaperFg
     else bg to fg
@@ -3941,15 +3967,7 @@ private fun serviceChip(bg: Color, fg: Color, overWallpaperFg: Color = Color.Whi
  *  (leave, etc.) → subtle translucent. Distinct from chat bubbles. */
 @Composable
 private fun SystemNotice(text: String, colors: AlphaColorScheme) {
-    val (bg0, fg0) = when {
-        text.startsWith("🚫") || text.startsWith("🗑") ->
-            colors.danger.copy(alpha = 0.14f) to colors.danger
-        text.startsWith("➕") ->
-            Color(0xFF2E7D32).copy(alpha = 0.16f) to colors.textSecondary
-        else ->
-            colors.textMuted.copy(alpha = 0.12f) to colors.textSecondary
-    }
-    val (bg, fg) = serviceChip(bg0, fg0)
+    val (bg, fg) = serviceChip(colors.textMuted.copy(alpha = 0.12f), colors.textSecondary)
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.Center,

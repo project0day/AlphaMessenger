@@ -205,9 +205,9 @@ impl<P: OpenMlsProvider> MlsSessionManager<P> {
     }
 
     /// Create a group in which we are `persona`, not our identity.
-    pub fn create_group_as(&mut self, persona: Persona) -> Result<Vec<u8>, MlsError> {
+    pub fn create_group_as(&mut self, persona: Persona, ciphersuite: Ciphersuite) -> Result<Vec<u8>, MlsError> {
         let cred_with_key = persona.credential.credential_with_key()?;
-        let group = AlphaGroup::create_group(&self.provider, &persona.signer, cred_with_key)?;
+        let group = AlphaGroup::create_group(&self.provider, &persona.signer, cred_with_key, ciphersuite)?;
         let group_id = group.group_id();
         self.epoch_tracker.advance_epoch(&group_id, group.epoch());
         self.groups.insert(group_id.clone(), group);
@@ -217,9 +217,9 @@ impl<P: OpenMlsProvider> MlsSessionManager<P> {
     }
 
     /// A KeyPackage for `persona` — handed over privately, never published.
-    pub fn generate_key_package_as(&self, persona: &Persona) -> Result<AlphaKeyPackage, MlsError> {
+    pub fn generate_key_package_as(&self, persona: &Persona, ciphersuite: Ciphersuite) -> Result<AlphaKeyPackage, MlsError> {
         let cred_with_key = persona.credential.credential_with_key()?;
-        AlphaKeyPackage::generate(&self.provider, &persona.signer, cred_with_key)
+        AlphaKeyPackage::generate(ciphersuite, &self.provider, &persona.signer, cred_with_key)
     }
 
     /// Create a 1:1 (direct) chat with a peer.
@@ -261,18 +261,53 @@ impl<P: OpenMlsProvider> MlsSessionManager<P> {
         Ok((group_id, commit_bytes, welcome_bytes))
     }
 
+    /// Rebuild a direct chat under its own id on the suite of [key_packages], at an
+    /// epoch [margin] past the old one, so its members take the Welcome as a re-key.
+    /// The old state is dropped only once the KeyPackages are read.
+    /// Returns (commit, welcome, epoch).
+    pub fn rebuild_direct_chat(&mut self, group_id: &[u8], key_packages: &[Vec<u8>], margin: u64) -> Result<(Vec<u8>, Vec<u8>, u64), MlsError> {
+        let kps = key_packages.iter()
+            .map(|b| AlphaKeyPackage::key_package_from_bytes_with_provider(b, self.provider.crypto()))
+            .collect::<Result<Vec<_>, _>>()?;
+        if self.personas.contains_key(group_id) {
+            return Err(MlsError::Other("a persona chat is not rebuilt".to_string()));
+        }
+        let old_epoch = self.groups.get(group_id).ok_or(MlsError::GroupNotFound)?.epoch();
+        let cred_with_key = self.credential.credential_with_key()?;
+        self.delete_group(group_id)?;
+        let (group, commit, welcome) = AlphaGroup::create_direct_as(
+            &self.provider,
+            &self.signer,
+            cred_with_key,
+            kps,
+            Some(group_id),
+            old_epoch + margin,
+        )?;
+        let epoch = group.epoch();
+        self.epoch_tracker.advance_epoch(group_id, epoch);
+        self.groups.insert(group_id.to_vec(), group);
+        self.notify_epoch(group_id);
+        Ok((commit, welcome, epoch))
+    }
+
     /// Create a new group with the caller as the sole member.
     ///
     /// Other members can be added later via [`Self::add_member_to_group`].
     ///
     /// Returns the `GroupId` of the created group.
     pub fn create_group(&mut self) -> Result<Vec<u8>, MlsError> {
+        self.create_group_in(crate::credential::DEFAULT_CIPHERSUITE)
+    }
+
+    /// [`Self::create_group`] on [ciphersuite]; members join with KeyPackages of it.
+    pub fn create_group_in(&mut self, ciphersuite: Ciphersuite) -> Result<Vec<u8>, MlsError> {
         let cred_with_key = self.credential.credential_with_key()?;
 
         let group = AlphaGroup::create_group(
             &self.provider,
             &self.signer,
             cred_with_key,
+            ciphersuite,
         )?;
 
         let group_id = group.group_id();
@@ -429,6 +464,17 @@ impl<P: OpenMlsProvider> MlsSessionManager<P> {
         Ok(commit)
     }
 
+    /// Fresh keys for our leaf by a commit (post-compromise security); the new
+    /// epoch also moves the chat to new transport addresses. Returns the commit.
+    pub fn rotate_own_leaf(&mut self, group_id: &[u8]) -> Result<Vec<u8>, MlsError> {
+        let signer = self.personas.get(group_id).map(|p| &p.signer).unwrap_or(&self.signer);
+        let group = self.groups.get_mut(group_id).ok_or(MlsError::GroupNotFound)?;
+        let commit = group.rotate_own_leaf(&self.provider, signer)?;
+        self.epoch_tracker.advance_epoch(group_id, group.epoch());
+        self.notify_epoch(group_id);
+        Ok(commit)
+    }
+
     pub fn remove_member_from_group(
         &mut self,
         group_id: &[u8],
@@ -513,16 +559,26 @@ impl<P: OpenMlsProvider> MlsSessionManager<P> {
     /// The key package can be published to the delivery service
     /// so that other clients can add us to groups.
     pub fn generate_key_packages(&self) -> Result<AlphaKeyPackage, MlsError> {
+        self.generate_key_package_in(crate::credential::DEFAULT_CIPHERSUITE)
+    }
+
+    /// A key package for groups of [ciphersuite].
+    pub fn generate_key_package_in(&self, ciphersuite: Ciphersuite) -> Result<AlphaKeyPackage, MlsError> {
         let cred_with_key = self.credential.credential_with_key()?;
-        AlphaKeyPackage::generate(&self.provider, &self.signer, cred_with_key)
+        AlphaKeyPackage::generate(ciphersuite, &self.provider, &self.signer, cred_with_key)
+    }
+
+    /// The suite `group_id` was created with, if we hold it.
+    pub fn group_ciphersuite(&self, group_id: &[u8]) -> Option<Ciphersuite> {
+        self.groups.get(group_id).map(|g| g.ciphersuite())
     }
 
     /// A key package kept after use, as ourselves (`None`) or as a persona:
     /// this phone joins all of the account's chats with it while being linked.
-    pub fn generate_last_resort_key_package(&self, persona: Option<&Persona>) -> Result<AlphaKeyPackage, MlsError> {
+    pub fn generate_last_resort_key_package(&self, persona: Option<&Persona>, ciphersuite: Ciphersuite) -> Result<AlphaKeyPackage, MlsError> {
         match persona {
-            Some(p) => AlphaKeyPackage::generate_last_resort(&self.provider, &p.signer, p.credential.credential_with_key()?),
-            None => AlphaKeyPackage::generate_last_resort(&self.provider, &self.signer, self.credential.credential_with_key()?),
+            Some(p) => AlphaKeyPackage::generate_last_resort(ciphersuite, &self.provider, &p.signer, p.credential.credential_with_key()?),
+            None => AlphaKeyPackage::generate_last_resort(ciphersuite, &self.provider, &self.signer, self.credential.credential_with_key()?),
         }
     }
 

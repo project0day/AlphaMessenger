@@ -241,9 +241,8 @@ class TransferEngine(
         //
         // What goes out is a short fingerprint: it tells transfers apart in debug
         // and reveals nothing. The direction stays — it makes the event readable.
-        if (BuildConfig.DEBUG) {
-            android.util.Log.i(LOG_TAG, "$kind ${safeKey(key)} ${detail.ifBlank { "" }}".trim())
-        }
+        // Release too: a stuck transfer on a user's phone is otherwise invisible.
+        android.util.Log.w(LOG_TAG, "$kind ${safeKey(key)} ${detail.ifBlank { "" }}".trim())
     }
 
     /** `up:`/`dn:` + the first 8 chars of the fingerprint. Contains no secrets. */

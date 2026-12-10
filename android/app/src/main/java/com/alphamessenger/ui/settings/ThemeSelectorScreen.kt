@@ -608,6 +608,7 @@ fun ThemeSelectorScreen(
                             onClick = { hapticTick(ctx); dock.setTop(ctx, true) },
                         )
                     }
+                    com.alphamessenger.ui.chatlist.DockTabsSettings()
                     Spacer(Modifier.height(12.dp))
                     com.alphamessenger.ui.components.OptionGroup {
                         com.alphamessenger.ui.components.OptionSwitchRow(

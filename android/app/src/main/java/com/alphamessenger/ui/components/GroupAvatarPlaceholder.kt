@@ -5,29 +5,32 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import com.alphamessenger.R
-
-/** Slate that sits calmly on light and dark themes alike. */
-val GroupPlaceholderBg = Color(0xFF5B6474)
-val GroupPlaceholderFg = Color(0xFFE9EDF3)
+import com.alphamessenger.ui.chat.avatarGradientFor
 
 /**
- * A group or channel that has no picture yet: the ghost on a neutral disc,
- * instead of a letter (an emoji name turned into a broken glyph on a random
- * colour). Fills its parent; the caller clips it.
+ * A group or channel that has no picture yet: a flock of ghosts (a broadcasting
+ * ghost for a channel) on the chat's own gradient, seeded by its id so every
+ * chat keeps one stable colour. Fills its parent; the caller clips it.
  */
 @Composable
-fun GroupAvatarPlaceholder(modifier: Modifier = Modifier) {
-    Box(modifier.background(GroupPlaceholderBg), contentAlignment = Alignment.Center) {
+fun GroupAvatarPlaceholder(seed: String, channel: Boolean, modifier: Modifier = Modifier) {
+    val grad = remember(seed) { avatarGradientFor(seed) }
+    Box(
+        modifier.background(Brush.linearGradient(listOf(grad.first, grad.second))),
+        contentAlignment = Alignment.Center,
+    ) {
         Icon(
-            painterResource(R.drawable.ic_stat_alpha),
+            painterResource(if (channel) R.drawable.ic_channel_cast else R.drawable.ic_group_flock),
             contentDescription = null,
-            tint = GroupPlaceholderFg,
-            modifier = Modifier.fillMaxSize(0.58f),
+            tint = Color.White,
+            modifier = Modifier.fillMaxSize(0.84f),
         )
     }
 }

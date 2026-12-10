@@ -376,10 +376,6 @@ class AlphaCoreRepository @Inject constructor(
         scope.launch {
             callbackBridge.joinRequested.collect { (chatId, requesterNpub, token) ->
                 val moderation = GroupModeration(context)
-                if (moderation.isBanned(chatId, requesterNpub)) {
-                    android.util.Log.i("AlphaCoreRepository", "join request from banned $requesterNpub — dropped")
-                    return@collect
-                }
                 // Who asks, as their request says (name and photo they chose to
                 // show) — at once, no lookup that first shows a bare key. A
                 // request from an older app carries none: look them up then.
@@ -785,6 +781,14 @@ class AlphaCoreRepository @Inject constructor(
             core.`importBackup`(container, password)
         }
 
+    /** A settings file of [kind] sealed with its own password. CPU-heavy (Argon2id). */
+    suspend fun sealSettingsFile(kind: String, data: ByteArray, password: String): ByteArray =
+        withContext(Dispatchers.IO) { core.`sealSettingsFile`(kind, data, password) }
+
+    /** Wrong password or another kind of file ⇒ throws. */
+    suspend fun openSettingsFile(kind: String, container: ByteArray, password: String): ByteArray =
+        withContext(Dispatchers.IO) { core.`openSettingsFile`(kind, container, password) }
+
     // --- Cloud backup via Blossom ---
 
     /**
@@ -1052,18 +1056,14 @@ class AlphaCoreRepository @Inject constructor(
     suspend fun muteCommenter(chatId: String, senderId: String, name: String, untilTs: Long): Boolean = withContext(Dispatchers.IO) {
         val (npub, _, _) = memberBySender(chatId, senderId) ?: return@withContext false
         if (npub.isBlank()) return@withContext false
-        val ok = runCatching { core.`setMemberMute`(chatId, npub, untilTs) }.isSuccess
-        if (ok) runCatching { logGroupEvent(chatId, "mute", npub, name) }
-        ok
+        runCatching { core.`setMemberMute`(chatId, npub, untilTs) }.isSuccess
     }
 
     /** A moderator lets a restricted commenter write again. */
     suspend fun unmuteCommenter(chatId: String, senderId: String, name: String): Boolean = withContext(Dispatchers.IO) {
         val (npub, _, _) = memberBySender(chatId, senderId) ?: return@withContext false
         if (npub.isBlank()) return@withContext false
-        val ok = runCatching { core.`setMemberMute`(chatId, npub, 0L) }.isSuccess
-        if (ok) runCatching { logGroupEvent(chatId, "unmute", npub, name) }
-        ok
+        runCatching { core.`setMemberMute`(chatId, npub, 0L) }.isSuccess
     }
 
     /** Until when this commenter may not write in [chatId] (unix secs; 0 = free). */
@@ -1102,15 +1102,11 @@ class AlphaCoreRepository @Inject constructor(
     }
 
     /** A channel admin removes and bans a commenter (same steps as from the member list). */
-    suspend fun banCommenter(chatId: String, senderId: String, name: String, avatarPath: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun banCommenter(chatId: String, senderId: String): Boolean = withContext(Dispatchers.IO) {
         val (npub, leaf, role) = memberBySender(chatId, senderId) ?: return@withContext false
         if (npub.isBlank() || leaf < 0) return@withContext false
         val ok = runCatching { core.`banMember`(chatId, npub, leaf.toUInt(), "") }.isSuccess
-        if (ok) {
-            GroupModeration(context).addBan(chatId, npub, name, 0L, avatarPath, "")
-            runCatching { logGroupEvent(chatId, "ban", npub, name) }
-            _chatMetadataUpdated.tryEmit(chatId)
-        }
+        if (ok) _chatMetadataUpdated.tryEmit(chatId)
         ok
     }
 
@@ -1207,11 +1203,21 @@ class AlphaCoreRepository @Inject constructor(
             }.getOrDefault(emptyList())
         }
 
-    /** G-9: record + broadcast a group audit event (best-effort). */
-    suspend fun logGroupEvent(chatId: String, action: String, targetNpub: String, targetName: String) =
-        withContext(Dispatchers.IO) {
-            runCatching { core.`logGroupEvent`(chatId, action, targetNpub, targetName) }
-        }
+    /** The group's bans, as every member's core keeps them (newest first). */
+    suspend fun groupBans(chatId: String): List<BanEntry> = withContext(Dispatchers.IO) {
+        runCatching {
+            val arr = org.json.JSONArray(core.`groupBans`(chatId))
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                BanEntry(o.optString("npub"), o.optString("name"), o.optString("avatar_path"), o.optString("reason"))
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Lift a ban; the whole group's list follows. */
+    suspend fun unbanMember(chatId: String, npub: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching { core.`unbanMember`(chatId, npub) }.isSuccess
+    }
 
     /** G-3 (pull-based role sync): ask the group for role state if we don't
      *  know the owner yet. No-op in core when the owner is already known. */
@@ -1600,6 +1606,17 @@ class AlphaCoreRepository @Inject constructor(
     /** Re-sign our old leaf in a direct chat when it is our turn; true = done now. */
     suspend fun refreshLeafBinding(chatId: String): Boolean =
         withContext(Dispatchers.IO) { runCatching { core.`refreshLeafBinding`(chatId) }.getOrDefault(false) }
+
+    /** Key upkeep on opening a chat: the move to post-quantum keys, or the daily rotation (the core decides). */
+    suspend fun maintainChatKeys(chatId: String): Boolean =
+        withContext(Dispatchers.IO) { runCatching { core.`maintainChatKeys`(chatId) }.getOrDefault(false) }
+
+    /** Key upkeep of every chat (rotation, the post-quantum move); the periodic background pass. */
+    suspend fun maintainAllChatKeys(): Int =
+        withContext(Dispatchers.IO) { runCatching { core.`maintainAllChatKeys`().toInt() }.getOrDefault(0) }
+
+    suspend fun isPostQuantum(chatId: String): Boolean =
+        withContext(Dispatchers.IO) { runCatching { core.`chatIsPostQuantum`(chatId) }.getOrDefault(false) }
 
     suspend fun verificationInfo(chatId: String): String =
         withContext(Dispatchers.IO) { core.`verificationInfo`(chatId) }
@@ -2149,6 +2166,40 @@ class AlphaCoreRepository @Inject constructor(
         core.`markChatReadThrough`(chatId, messageId); notifyChatListDirty()
     }
 
+    /** Where the chat needs its reader: first unread, unread mentions, unseen reactions. */
+    suspend fun chatAttention(chatId: String): uniffi.alphamessenger.ChatAttention = withContext(Dispatchers.IO) {
+        runCatching { core.`chatAttention`(chatId) }
+            .getOrDefault(uniffi.alphamessenger.ChatAttention(null, emptyList(), emptyList()))
+    }
+
+    /** Whether a message of a muted chat still notifies (it names or answers me; the core decides). */
+    suspend fun breaksThroughMute(chatId: String, messageId: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching { core.`breaksThroughMute`(chatId, messageId) }.getOrDefault(false)
+    }
+
+    suspend fun muteExceptions(chatId: String): uniffi.alphamessenger.ChatMuteExceptions = withContext(Dispatchers.IO) {
+        runCatching { core.`chatMuteExceptions`(chatId) }.getOrDefault(uniffi.alphamessenger.ChatMuteExceptions(true, true))
+    }
+
+    suspend fun setMuteExceptions(chatId: String, mentions: Boolean, replies: Boolean) = withContext(Dispatchers.IO) {
+        runCatching { core.`setChatMuteExceptions`(chatId, uniffi.alphamessenger.ChatMuteExceptions(mentions, replies)) }
+    }
+
+    suspend fun markReactionsSeen(chatId: String, messageIds: List<String>) = withContext(Dispatchers.IO) {
+        runCatching { core.`markReactionsSeen`(chatId, messageIds) }
+        notifyChatListDirty()
+    }
+
+    /** The newest reaction on my messages not seen yet, or null. */
+    suspend fun latestUnreadReaction(chatId: String): UnreadReaction? = withContext(Dispatchers.IO) {
+        val raw = runCatching { core.`latestUnreadReaction`(chatId) }.getOrDefault("")
+        if (raw.isBlank()) return@withContext null
+        runCatching {
+            val o = org.json.JSONObject(raw)
+            UnreadReaction(o.getString("id"), o.getString("sender_id"), o.getString("emoji"), o.optString("text"), o.optString("kind"))
+        }.getOrNull()
+    }
+
     suspend fun markChatUnread(chatId: String) = withContext(Dispatchers.IO) {
         core.`markChatUnread`(chatId); notifyChatListDirty()
     }
@@ -2172,7 +2223,6 @@ class AlphaCoreRepository @Inject constructor(
     suspend fun listChats(includeRequests: Boolean = false): List<ChatInfo> = withContext(Dispatchers.IO) {
         val r = core.`listChats`()
         r.forEach { chatInfos[it.id] = it }
-        UnreadTotals.update(r)
         if (includeRequests) r else {
             val pending = chatRequests().mapTo(HashSet()) { it.chatId }
             if (pending.isEmpty()) r else r.filter { it.id !in pending }
@@ -3602,3 +3652,6 @@ object HeldMessages {
 
 /** A chat that waits in Requests: who brought us in ([from], an npub) and when. */
 data class ChatRequest(val chatId: String, val from: String, val kind: String, val at: Long)
+
+/** A reaction someone put on my message: [text] and [kind] are the message's. */
+data class UnreadReaction(val id: String, val senderId: String, val emoji: String, val text: String, val kind: String)

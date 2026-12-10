@@ -429,7 +429,7 @@ impl AlphaMessengerCore {
                 .map_err(|e| MessengerError::CryptoError { description: format!("persona: {e}") })?;
             let kp = self.mls_session.lock()
                 .map_err(|e| MessengerError::InternalError { description: e.to_string() })?
-                .generate_last_resort_key_package(Some(&persona))
+                .generate_last_resort_key_package(Some(&persona), alpha_mls::DEFAULT_CIPHERSUITE)
                 .and_then(|k| k.key_package_bytes())
                 .map_err(|e| MessengerError::CryptoError { description: format!("persona key package: {e}") })?;
             let sig = hex::encode(persona.public_key());
@@ -450,7 +450,7 @@ impl AlphaMessengerCore {
 
         let kp = self.mls_session.lock()
             .map_err(|e| MessengerError::InternalError { description: e.to_string() })?
-            .generate_last_resort_key_package(None)
+            .generate_last_resort_key_package(None, alpha_mls::DEFAULT_CIPHERSUITE)
             .and_then(|k| k.key_package_bytes())
             .map_err(|e| MessengerError::CryptoError { description: format!("key package: {e}") })?;
         self.persist_mls_storage();
@@ -817,12 +817,17 @@ impl AlphaMessengerCore {
 
     /// KeyPackages for adding [pk]: one per phone their own list names, or the
     /// newest one while they list none (a single phone, or an older app).
-    pub(super) fn member_key_packages(&self, pk: &nostr::PublicKey) -> Result<Vec<Vec<u8>>, MessengerError> {
+    /// [want]: the suite of the group they join; `None` for a new chat, which takes the
+    /// hybrid suite when they offer it.
+    pub(super) fn member_key_packages(&self, pk: &nostr::PublicKey, want: Option<alpha_mls::Ciphersuite>) -> Result<Vec<Vec<u8>>, MessengerError> {
         let bridge = NostrMlsBridge::new((*self.transport).clone());
         let rt = runtime();
         let (tagged, listed) = rt.block_on(async {
             tokio::join!(bridge.fetch_device_key_packages(pk), bridge.fetch_device_list(pk))
         });
+        let suite = want.unwrap_or_else(|| best_suite(tagged.iter().map(|(_, kp)| kp.as_slice())));
+        let tagged: Vec<(Option<String>, Vec<u8>)> = tagged.into_iter()
+            .filter(|(_, kp)| alpha_mls::key_package_suite(kp) == Some(suite)).collect();
         // Frozen: a person is one phone. A list left from an old link would add
         // a leaf for a phone that no longer holds its key.
         let listed = listed.map(|(ids, _)| ids).filter(|ids| LINKING_ENABLED && ids.len() > 1);
@@ -845,7 +850,7 @@ impl AlphaMessengerCore {
     }
 
     /// KeyPackages of our other phones, for a chat this one creates.
-    pub(super) fn own_other_device_kps(&self) -> Vec<Vec<u8>> {
+    pub(super) fn own_other_device_kps(&self, suite: alpha_mls::Ciphersuite) -> Vec<Vec<u8>> {
         if !registry::linked() { return Vec::new(); }
         let Ok(keys) = self.account_keys() else { return Vec::new() };
         let others: Vec<String> = {
@@ -855,10 +860,21 @@ impl AlphaMessengerCore {
         };
         let bridge = NostrMlsBridge::new((*self.transport).clone());
         let tagged = runtime().block_on(bridge.fetch_device_key_packages(&keys.public_key()));
+        let tagged: Vec<(Option<String>, Vec<u8>)> = tagged.into_iter()
+            .filter(|(_, kp)| alpha_mls::key_package_suite(kp) == Some(suite)).collect();
         let hex = keys.public_key().to_hex();
         others.iter().filter_map(|id| {
             let pool: Vec<Vec<u8>> = tagged.iter().filter(|(d, _)| d.as_deref() == Some(id.as_str())).map(|(_, kp)| kp.clone()).collect();
             self.pick_distinct_kp(&hex, pool).map_err(|e| tracing::warn!(target: "ACCOUNT", "our other phone has no KeyPackage now: {e}")).ok()
         }).collect()
+    }
+}
+
+/// The suite a new chat takes with these KeyPackages: the hybrid one when any is in it.
+pub(super) fn best_suite<'a>(mut kps: impl Iterator<Item = &'a [u8]>) -> alpha_mls::Ciphersuite {
+    if kps.any(|kp| alpha_mls::key_package_suite(kp) == Some(alpha_mls::HYBRID_CIPHERSUITE)) {
+        alpha_mls::HYBRID_CIPHERSUITE
+    } else {
+        alpha_mls::DEFAULT_CIPHERSUITE
     }
 }

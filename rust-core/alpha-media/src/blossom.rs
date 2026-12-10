@@ -157,6 +157,9 @@ struct EndpointState {
     ok_on: Option<u64>,
     /// Uploads to it in flight now.
     in_flight: u32,
+    /// Round trip of the last reachability probe, microseconds: orders servers
+    /// nothing was sent to yet. 0 — not probed.
+    probe_micros: u64,
 }
 
 impl EndpointState {
@@ -235,6 +238,8 @@ const MAX_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(120);
 /// A server this network cannot reach goes last until the network changes (some mobile
 /// networks let the connection open and then stall it), and at most this long.
 const UNREACHED_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(600);
+/// A reachability probe that gets no answer in this long counts as unreached.
+const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Descriptor for a blob stored on a Blossom relay.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -420,8 +425,8 @@ pub struct BlossomClient {
     upload_window: &'static crate::link::LinkWindow,
 }
 
-/// Media servers the user added. They go before the public ones in every
-/// client: a new file lands there first, and downloads look there first.
+/// The user's media servers. When set, they replace the seed list in every client:
+/// no server leads for being a default, all are ranked by how they answer.
 static OWN_SERVERS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
 
 /// Replace the user's own media servers (https base URLs).
@@ -460,10 +465,11 @@ const RETIRED_BLOSSOM_SERVERS: &[&str] = &[
     "https://blossom.yakihonne.com",
     "https://blossom.primal.net",
     "https://nostr.media",
+    "https://blossom.data.haus",
 ];
 
-/// Public Blossom servers that accept anonymous Nostr-signed uploads.
-/// Used as a fallback when the caller doesn't supply its own list.
+/// Public Blossom servers that accept anonymous Nostr-signed uploads: the seed
+/// list, used only while the user keeps no list of their own.
 ///
 /// Measured 2026-11-20 with `examples/blossom_servers_probe.rs` (anonymous
 /// one-time-key uploads of our chunks as raw bytes, read back and byte-compared):
@@ -472,9 +478,9 @@ const RETIRED_BLOSSOM_SERVERS: &[&str] = &[
 /// JSON only, jumble.social allows 30 writes an hour and yakihonne takes 4–6 s a
 /// chunk: retired, their old copies still read. klepak.net and edufeed.org were added
 /// 2026-11-21 as the fastest (0.5–1 s); they are young, which the three copies cover.
+/// data.haus retired 2026-12-07: it lists blobs (HEAD 200) whose GET it drops.
 pub const DEFAULT_BLOSSOM_SERVERS: &[&str] = &[
     "https://nostr.download",
-    "https://blossom.data.haus",
     "https://blossom.nmail.li",
     "https://blossom.ditto.pub",
     "https://cdn.klepak.net",
@@ -510,6 +516,15 @@ const PUT_SLICE: usize = 16 * 1024;
 
 /// A download is cut when no byte arrived for this long — never by its total time.
 const GET_STALL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A copy search ends here: a small object comes from a live server in seconds, and
+/// a server that holds the line open must not keep the answer "unavailable" away.
+const DISCOVERY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Lowercase host of an http(s) address, for comparing servers.
+pub(crate) fn host_of(url: &str) -> String {
+    url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url).to_ascii_lowercase()
+}
 
 /// When a request's bytes last moved. Slow and stalled are different: only a stall is cut.
 pub(crate) struct Moved {
@@ -1180,7 +1195,6 @@ impl BlossomClient {
             // Correctness does not depend on health knowledge; it is only speed.
             Err(_) => return self.all_servers().into_iter().map(|s| (1, s)).collect(),
         };
-        let own = own_servers();
         let mut ranked: Vec<(u8, u64, String)> = self
             .all_servers()
             .iter()
@@ -1194,17 +1208,19 @@ impl BlossomClient {
                 let probing = st.is_some_and(|x| x.in_flight > 0 && x.ok_on != Some(crate::link::network_epoch()));
                 let cooling = probing || st.map(|x| x.cooling(now)).unwrap_or(false);
                 let known = st.and_then(|x| x.capability(cap)) == Some(true);
-                let latency = st.map(|x| x.ewma_micros as u64).unwrap_or(u64::MAX / 2);
-                // Sort key: non-cooling and confirmed first; the user's own server leads while it works.
+                let latency = match st {
+                    Some(x) if x.ewma_micros > 0.0 => x.ewma_micros as u64,
+                    Some(x) if x.probe_micros > 0 => x.probe_micros,
+                    _ => u64::MAX / 2,
+                };
+                // Sort key: non-cooling and confirmed first, then the fastest measured.
                 let tier = match (cooling, known) {
-                    (false, _) if own.contains(s) => 0,
                     (false, true) => 0,
                     (false, false) => 1,
                     (true, true) => 2,
                     (true, false) => 3,
                 };
-                let tier = if !own.contains(s) && map_down(s) { tier.max(3) } else { tier };
-                let latency = if own.contains(s) && !cooling { 0 } else { latency };
+                let tier = if map_down(s) { tier.max(3) } else { tier };
                 Some((tier, latency, s.clone()))
             })
             .collect();
@@ -1224,6 +1240,43 @@ impl BlossomClient {
     fn note_success(&self, server: &str, cap: StorageCapability, micros: f64) {
         if let Ok(mut h) = self.health.lock() {
             h.entry(server.to_string()).or_default().note_success(cap, micros);
+        }
+    }
+
+    /// Times one round trip to every server, all at once, so the first file of a session
+    /// already goes to the fastest reachable ones; one that does not answer waits for
+    /// another network. Never through Tor: there the times say nothing about the server.
+    pub async fn measure_servers(&self) {
+        use futures::stream::{FuturesUnordered, StreamExt};
+        if self.via_tor() {
+            return;
+        }
+        let mut probes: FuturesUnordered<_> = self
+            .all_servers()
+            .into_iter()
+            .map(|server| async move {
+                let started = std::time::Instant::now();
+                let reached = match crate::egress::check(&server).await {
+                    Ok(approved) => tokio::time::timeout(PROBE_WAIT, self.http.head(approved.url.as_str()).send())
+                        .await
+                        .is_ok_and(|r| r.is_ok()),
+                    Err(_) => false,
+                };
+                (server, reached.then(|| started.elapsed().as_micros().max(1) as u64))
+            })
+            .collect();
+        while let Some((server, micros)) = probes.next().await {
+            let Ok(mut h) = self.health.lock() else { return };
+            let st = h.entry(server).or_default();
+            match micros {
+                Some(m) => st.probe_micros = m,
+                None if st.ok_on != Some(crate::link::network_epoch()) => {
+                    st.probe_micros = 0;
+                    st.cooldown_until = Some(std::time::Instant::now() + UNREACHED_COOLDOWN);
+                    st.unreached_on = Some(crate::link::network_epoch());
+                }
+                None => {}
+            }
         }
     }
 
@@ -1830,9 +1883,13 @@ impl BlossomClient {
             .any(|k| k == h)
     }
 
-    /// The user's own servers, then this client's list, without repeats.
+    /// The user's list when they keep one, else this client's own (the seed).
     pub fn all_servers(&self) -> Vec<String> {
-        let mut out = if self.include_own { own_servers() } else { Vec::new() };
+        let own = if self.include_own { own_servers() } else { Vec::new() };
+        if !own.is_empty() {
+            return own;
+        }
+        let mut out: Vec<String> = Vec::with_capacity(self.servers.len());
         for s in &self.servers {
             if !out.iter().any(|o| o.trim_end_matches('/') == s.trim_end_matches('/')) { out.push(s.clone()); }
         }
@@ -1872,38 +1929,69 @@ impl BlossomClient {
     /// answer does not prove the server returned that very object.
     /// Cryptographic properties of the content are checked separately, higher up the stack.
     pub async fn discover_by_content_id(&self, content_id: &str) -> MediaResult<Vec<u8>> {
+        self.discover_except(content_id, None).await
+    }
+
+    /// [`Self::discover_by_content_id`] without asking `skip` (a server already being asked).
+    /// Every server is asked at once and the first verified copy wins: one server that
+    /// holds the connection open must not keep the file from the others.
+    pub async fn discover_except(&self, content_id: &str, skip: Option<&str>) -> MediaResult<Vec<u8>> {
+        use futures::stream::{FuturesUnordered, StreamExt};
         let id = content_id.trim().to_ascii_lowercase();
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(MediaError::DownloadFailed("content-id: not 64 hex".into()));
         }
+        let skip_host = skip.map(host_of);
+        let servers: Vec<String> = self
+            .configured_servers()
+            .into_iter()
+            .map(|s| s.trim_end_matches('/').to_string())
+            .filter(|s| skip_host.as_deref() != Some(host_of(s).as_str()))
+            .filter(|s| !self.discovery_missing(s, &id))
+            .collect();
+        // Every server already said "not here" (the skipped one is the caller's to judge).
+        if servers.is_empty() {
+            return Err(MediaError::Gone);
+        }
+        let mut asks: FuturesUnordered<_> = servers
+            .into_iter()
+            .map(|base| {
+                let url = format!("{base}/{id}");
+                async move { (base, self.download(&url).await) }
+            })
+            .collect();
         let mut last: Option<MediaError> = None;
         // Any answer other than "not here" (a timeout, a 5xx) leaves the object possibly alive.
-        let servers = self.configured_servers();
-        let mut unsure = servers.is_empty();
-        for server in servers {
-            let base = server.trim_end_matches('/');
-            if self.discovery_missing(base, &id) {
-                continue;
-            }
-            match self.download(&format!("{base}/{id}")).await {
-                Ok(body) => {
-                    if compute_sha256_hex(&body).eq_ignore_ascii_case(&id) {
-                        self.discovery_note_hit(base);
-                        return Ok(body);
+        let mut unsure = false;
+        let search = async {
+            while let Some((base, r)) = asks.next().await {
+                match r {
+                    Ok(body) if compute_sha256_hex(&body).eq_ignore_ascii_case(&id) => {
+                        self.discovery_note_hit(&base);
+                        return Some(body);
                     }
-                    // The server answered but returned the WRONG object. Cannot accept.
-                    tracing::warn!(target: "alpha_ffi", "DISCOVER {base}: body does not match the identity");
-                    self.discovery_note_missing(base, &id);
-                    last = Some(MediaError::DownloadFailed("content-id mismatch".into()));
-                }
-                Err(e) => {
-                    // Only "not here" is remembered: a timeout says nothing about the object.
-                    if matches!(e, MediaError::NotOnServer(_)) { self.discovery_note_missing(base, &id); } else { unsure = true; }
-                    last = Some(e);
+                    Ok(_) => {
+                        // The server answered but returned the WRONG object. Cannot accept.
+                        tracing::warn!(target: "alpha_ffi", "DISCOVER {base}: body does not match the identity");
+                        self.discovery_note_missing(&base, &id);
+                        last = Some(MediaError::DownloadFailed("content-id mismatch".into()));
+                    }
+                    Err(e) => {
+                        // Only "not here" is remembered: a timeout says nothing about the object.
+                        if matches!(e, MediaError::NotOnServer(_)) { self.discovery_note_missing(&base, &id); } else { unsure = true; }
+                        last = Some(e);
+                    }
                 }
             }
+            None
+        };
+        let found = tokio::time::timeout(DISCOVERY_DEADLINE, search).await;
+        match found {
+            Ok(Some(body)) => Ok(body),
+            Ok(None) if unsure => Err(last.unwrap_or(MediaError::DownloadFailed("no candidates".into()))),
+            Ok(None) => Err(MediaError::Gone),
+            Err(_) => Err(MediaError::DownloadFailed(format!("no copy found in {}s", DISCOVERY_DEADLINE.as_secs()))),
         }
-        if unsure { Err(last.unwrap_or(MediaError::DownloadFailed("no candidates".into()))) } else { Err(MediaError::Gone) }
     }
 }
 

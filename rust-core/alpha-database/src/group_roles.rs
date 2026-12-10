@@ -210,6 +210,50 @@ pub fn audit_log_json(conn: &Connection, chat_id: &str) -> String {
         .ok().flatten().filter(|s| !s.is_empty()).unwrap_or_else(|| "[]".to_string())
 }
 
+/// Changes members see in the group's history, taken from the audit entries.
+/// A ban, a pin and a deletion are rows of their own control messages; mutes and unbans
+/// stay in the admins' log only.
+pub const HISTORY_ACTIONS: &[&str] = &[
+    "created", "add", "approved", "join", "leave",
+    "role_admin", "role_moderator", "role_member", "role_owner",
+    "title", "avatar", "description", "perms", "closed", "opened",
+];
+
+pub fn shows_in_history(action: &str) -> bool {
+    HISTORY_ACTIONS.contains(&action)
+}
+
+/// The detail of a history row: the names as the actor knew them (shown only
+/// while this phone knows no better) and what changed ([extra], JSON object).
+pub fn update_detail(actor_name: &str, target_name: &str, extra: &str) -> String {
+    let mut d = serde_json::from_str::<serde_json::Value>(extra)
+        .ok().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
+    if !actor_name.is_empty() { d["an"] = serde_json::json!(actor_name); }
+    if !target_name.is_empty() { d["tn"] = serde_json::json!(target_name); }
+    d.to_string()
+}
+
+/// A change to the group as a row of its history (dedup by `id`).
+#[allow(clippy::too_many_arguments)]
+pub fn record_update(
+    conn: &Connection,
+    chat_id: &str,
+    id: &str,
+    actor: &str,
+    action: &str,
+    target: &str,
+    detail: &str,
+    ts: &str,
+) {
+    if let Err(e) = conn.execute(
+        "INSERT OR IGNORE INTO group_updates (id, chat_id, actor, action, target, detail, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![id, chat_id, actor, action, target, detail, ts],
+    ) {
+        tracing::warn!("group update not recorded: {e}");
+    }
+}
+
 /// Append one audit entry (dedup by `id`, cap to the newest AUDIT_CAP).
 pub fn append_audit(
     conn: &Connection,
@@ -450,4 +494,45 @@ pub fn last_comment_at(conn: &Connection, chat_id: &str, sender: &str) -> i64 {
 
 pub fn set_last_comment_at(conn: &Connection, chat_id: &str, sender: &str, at: i64) {
     let _ = KeyValueRepo::set(conn, &format!("chan_last_cmt:{}:{}", chat_id, sender), &at.to_string());
+}
+
+// ── Group bans ───────────────────────────────────────────────────────────────
+// `group_ban:<chat>:<pubkey>` → {"by","reason","at"}. Every member keeps the
+// list from the ban messages, so all admins and all our phones see one list,
+// and a banned key cannot be added back until an admin lifts the ban.
+
+fn ban_key(chat_id: &str, pubkey: &str) -> String {
+    format!("group_ban:{chat_id}:{pubkey}")
+}
+
+pub fn set_ban(conn: &Connection, chat_id: &str, target: &str, by: &str, reason: &str, at: &str) {
+    if target.is_empty() { return; }
+    let v = serde_json::json!({ "by": by, "reason": reason, "at": at });
+    let _ = KeyValueRepo::set(conn, &ban_key(chat_id, target), &v.to_string());
+}
+
+pub fn clear_ban(conn: &Connection, chat_id: &str, target: &str) {
+    let _ = KeyValueRepo::delete(conn, &ban_key(chat_id, target));
+}
+
+pub fn is_banned(conn: &Connection, chat_id: &str, target: &str) -> bool {
+    !target.is_empty() && KeyValueRepo::get(conn, &ban_key(chat_id, target)).ok().flatten().is_some()
+}
+
+/// The chat's bans: (pubkey, record), oldest first by key order.
+pub fn bans(conn: &Connection, chat_id: &str) -> Vec<(String, serde_json::Value)> {
+    let prefix = format!("group_ban:{chat_id}:");
+    KeyValueRepo::list_prefix(conn, &prefix).unwrap_or_default().into_iter()
+        .filter_map(|(k, v)| {
+            let pk = k.strip_prefix(&prefix)?.to_string();
+            Some((pk, serde_json::from_str(&v).unwrap_or_else(|_| serde_json::json!({}))))
+        })
+        .collect()
+}
+
+/// Forget the chat's whole ban list (we left it for good: banned or deleted).
+pub fn clear_bans(conn: &Connection, chat_id: &str) {
+    for (k, _) in KeyValueRepo::list_prefix(conn, &format!("group_ban:{chat_id}:")).unwrap_or_default() {
+        let _ = KeyValueRepo::delete(conn, &k);
+    }
 }

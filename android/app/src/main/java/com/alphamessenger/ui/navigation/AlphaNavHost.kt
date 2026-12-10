@@ -10,6 +10,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.input.pointer.pointerInput
@@ -214,18 +217,32 @@ private class ScreenClock<T>(
 private const val MAX_STEP_NS = 18_000_000L
 private const val FIRST_SLOW_NS = 40_000_000L
 
+/** The app's navigation, for a screen to tell whether it was closed or covered. */
+private val LocalAlphaNav = androidx.compose.runtime.staticCompositionLocalOf<NavHostController?> { null }
+
 /** A destination whose strip under the navigation buttons moves with it ([ScreenWithNavScrim]). */
 private fun androidx.navigation.NavGraphBuilder.screen(
     route: String,
     arguments: List<androidx.navigation.NamedNavArgument> = emptyList(),
     content: @Composable androidx.compose.animation.AnimatedContentScope.(androidx.navigation.NavBackStackEntry) -> Unit,
 ) = composable(route, arguments) { entry ->
+    val leaving = transition.targetState == androidx.compose.animation.EnterExitState.PostExit
+    // A closed screen lies on top until the slide ends, long after it faded out: once
+    // it is invisible it leaves the tree, so the screen below takes the very next touch.
+    val closed = leaving && LocalAlphaNav.current?.currentBackStack?.value?.none { it.id == entry.id } == true
+    var faded by remember(entry.id) { mutableStateOf(false) }
+    if (closed) {
+        LaunchedEffect(entry.id) {
+            kotlinx.coroutines.delay((CLOSE_FADE_DELAY_MS + FADE_MS).toLong())
+            faded = true
+        }
+    }
+    if (closed && faded) return@composable
     com.alphamessenger.ui.theme.ScreenWithNavScrim {
         content(entry)
-        // A screen on its way out stays composed (and on top, when closing) until the
-        // transition ends, long after it faded: no touch may reach it, or a tap meant
-        // for the screen below acts on the invisible one (opens a photo over the list).
-        if (transition.targetState == androidx.compose.animation.EnterExitState.PostExit) {
+        // A screen on its way out takes no touch: one meant for the screen above (or
+        // below, while a closed one still fades) must not act on it.
+        if (leaving) {
             androidx.compose.foundation.layout.Box(
                 Modifier.fillMaxSize().pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -321,6 +338,7 @@ fun AlphaNavHost(
                 navController.currentDestination?.route !in noSwipe
         },
     ) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalAlphaNav provides navController) {
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -741,7 +759,9 @@ fun AlphaNavHost(
         }
 
         screen(AlphaRoute.Assistant.route) {
+            val vm: SettingsViewModel = hiltViewModel()
             com.alphamessenger.assistant.AssistantSettingsScreen(
+                repository = vm.repository,
                 onBack = { navController.popBackStack() },
                 onEdit = { id -> navController.navigate(AlphaRoute.AssistantProfile.create(id)) },
                 onNewCouncil = { navController.navigate(AlphaRoute.AssistantProfile.create("new-council")) },
@@ -875,5 +895,6 @@ fun AlphaNavHost(
             )
         }
     }
+    } // LocalAlphaNav
     } // EdgeSwipeBack
 }

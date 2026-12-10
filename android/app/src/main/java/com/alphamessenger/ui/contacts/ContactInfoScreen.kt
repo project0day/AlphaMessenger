@@ -458,6 +458,11 @@ fun ContactInfoScreen(
                     onPhoto = { open },
                 )
             }
+            // Silenced, a group still calls when it names or answers me: what gets through is chosen here.
+            if (state.isGroup && state.channel == null && state.isMuted && viewModel != null) {
+                Spacer(Modifier.height(12.dp))
+                GroupMuteExceptions(viewModel)
+            }
             if (state.secretOrigin.isNotEmpty() && viewModel != null) {
                 Spacer(Modifier.height(16.dp))
                 SecretInfoBlock(state, viewModel, onEnded = onLeaveGroup)
@@ -844,7 +849,7 @@ private fun AvatarContent(state: ContactInfoUiState, colors: AlphaColorScheme) {
         if (state.isSaved) {
             SavedAvatar(colors, 70.dp, Modifier.matchParentSize())
         } else if (state.isBot) com.alphamessenger.assistant.AssistantAvatar(BIG_AVATAR)
-        else if (state.isGroup) com.alphamessenger.ui.components.GroupAvatarPlaceholder(Modifier.matchParentSize())
+        else if (state.isGroup) com.alphamessenger.ui.components.GroupAvatarPlaceholder(state.chatId, state.channel != null, Modifier.matchParentSize())
         else Text(com.alphamessenger.ui.components.avatarInitial(state.displayName), color = Color.White, fontSize = 60.sp, fontWeight = FontWeight.SemiBold)
         if (!state.isSaved && !state.isBot && state.avatarPath.isNotBlank()) {
             AsyncImage(
@@ -1053,7 +1058,7 @@ private fun Header(
                     .avatarBackdrop(Brush.linearGradient(listOf(grad.first, grad.second))),
                 contentAlignment = Alignment.Center,
             ) {
-                if (state.isGroup) com.alphamessenger.ui.components.GroupAvatarPlaceholder(Modifier.matchParentSize())
+                if (state.isGroup) com.alphamessenger.ui.components.GroupAvatarPlaceholder(state.chatId, state.channel != null, Modifier.matchParentSize())
                 else Text(initial, color = Color.White, fontSize = 60.sp, fontWeight = FontWeight.SemiBold)
                 if (avatarRequest != null) {
                     AsyncImage(
@@ -1180,7 +1185,7 @@ private fun ActionsRow(
             // Compared and marked: the button says so, in the colour of a kept promise.
             onVerify?.let {
                 add(RoundActionSpec(
-                    AlphaIcons.Outlined.VerifiedUser,
+                    if (state.isVerified && state.isPostQuantum) AlphaIcons.Outlined.PostQuantumShield else AlphaIcons.Outlined.VerifiedUser,
                     stringResource(if (state.isVerified) R.string.verify_done_action else R.string.verify_action),
                     it,
                     tint = if (state.isVerified) colors.success else null,
@@ -1572,24 +1577,21 @@ private fun NpubCard(npub: String, colors: AlphaColorScheme, onCopy: (String) ->
 /** G-9: one recent-actions (audit) row — human text (who → whom) + local date. */
 @Composable
 internal fun AuditRow(e: com.alphamessenger.data.AuditEntry, colors: AlphaColorScheme) {
-    val who = e.targetName.ifBlank { stringResource(R.string.member_fallback) }
-    val by = e.actorName.ifBlank { stringResource(R.string.role_admin) }
-    val text = when (e.action) {
-        "ban" -> stringResource(R.string.audit_ban, by, who)
-        "unban" -> stringResource(R.string.audit_unban, by, who)
-        "mute" -> stringResource(R.string.audit_mute, by, who)
-        "unmute" -> stringResource(R.string.audit_unmute, by, who)
-        "role_admin" -> stringResource(R.string.audit_role_admin, by, who)
-        "role_moderator" -> stringResource(R.string.audit_role_moderator, by, who)
-        "role_member" -> stringResource(R.string.audit_role_member, by, who)
-        "role_owner" -> stringResource(R.string.audit_role_owner, by, who)
-        "join" -> stringResource(R.string.audit_join, who)
-        "leave" -> stringResource(R.string.audit_leave, who)
-        "perms" -> stringResource(R.string.audit_perms, by)
-        "closed" -> stringResource(R.string.audit_closed, by)
-        "opened" -> stringResource(R.string.audit_opened, by)
-        "metadata" -> stringResource(R.string.audit_metadata, by)
-        else -> stringResource(R.string.audit_unknown, e.action, who)
+    val res = androidx.compose.ui.platform.LocalContext.current.resources
+    val update = remember(e) {
+        // The log carries no detail: changes that need one read as a settings change.
+        val action = when {
+            e.action in setOf("perms", "title", "closed", "metadata") -> "settings"
+            e.action == "join" && e.targetPubkey.isNotBlank() && e.targetPubkey != e.actorPubkey -> "approved"
+            else -> e.action
+        }
+        com.alphamessenger.ui.chat.GroupUpdate(
+            action = action, bySelf = e.actorPubkey == "self", toSelf = e.targetPubkey == "self",
+            byName = e.actorName, toName = e.targetName,
+        )
+    }
+    val text = remember(update, res) {
+        com.alphamessenger.ui.chat.groupUpdateText(update) { id, args -> res.getString(id, *args) }
     }
     val date = remember(e.ts) {
         runCatching {
@@ -1604,6 +1606,8 @@ internal fun AuditRow(e: com.alphamessenger.data.AuditEntry, colors: AlphaColorS
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Icon(com.alphamessenger.ui.chat.groupUpdateIcon(update.action), null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(12.dp))
         Text(text, color = colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(10.dp))
         Text(date, color = colors.textMuted, fontSize = 12.sp)

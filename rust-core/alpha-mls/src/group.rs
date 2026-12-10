@@ -43,6 +43,7 @@ fn default_join_config() -> MlsGroupJoinConfig {
         .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
         .use_ratchet_tree_extension(true)
         .sender_ratchet_configuration(alpha_sender_ratchet())
+        .max_past_epochs(PAST_EPOCHS)
         .build()
 }
 
@@ -80,6 +81,10 @@ impl StagedJoin {
 
 /// Out-of-order delivery tolerance for the sender ratchet.
 ///
+/// Epochs whose application messages still decrypt after a commit: a message
+/// sent just before the other side's key rotation is not lost.
+const PAST_EPOCHS: usize = 2;
+
 /// Over Nostr, application messages arrive HEAVILY shuffled: each event is
 /// delivered by several relays in different orders, and catch-up pulls them in
 /// unsorted batches. OpenMLS's default tolerance is only **5** generations — so
@@ -100,6 +105,7 @@ fn default_create_config() -> MlsGroupCreateConfig {
         .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
         .use_ratchet_tree_extension(true)
         .sender_ratchet_configuration(alpha_sender_ratchet())
+        .max_past_epochs(PAST_EPOCHS)
         .ciphersuite(DEFAULT_CIPHERSUITE)
         .build()
 }
@@ -133,16 +139,36 @@ impl AlphaGroup {
         credential: CredentialWithKey,
         peer_key_packages: Vec<KeyPackage>,
     ) -> Result<(Self, Vec<u8>, Vec<u8>), MlsError> {
+        Self::create_direct_as(provider, signer, credential, peer_key_packages, None, 0)
+    }
+
+    /// [Self::create_direct] under a given group id, its epoch at least [epoch_floor]
+    /// before the members are added: a chat rebuilt on another suite, which its
+    /// members take as a re-key.
+    pub fn create_direct_as(
+        provider: &impl OpenMlsProvider,
+        signer: &impl openmls_traits::signatures::Signer,
+        credential: CredentialWithKey,
+        peer_key_packages: Vec<KeyPackage>,
+        group_id: Option<&[u8]>,
+        epoch_floor: u64,
+    ) -> Result<(Self, Vec<u8>, Vec<u8>), MlsError> {
         if peer_key_packages.iter().any(|kp| verdict_of(kp.leaf_node()) == LeafVerdict::Forged) {
             return Err(MlsError::ForgedLeaf("in the KeyPackage".to_string()));
         }
+        // The group takes the suite its members' KeyPackages are made for.
+        let ciphersuite = peer_key_packages.first().map(|kp| kp.ciphersuite()).unwrap_or(DEFAULT_CIPHERSUITE);
+        if peer_key_packages.iter().any(|kp| kp.ciphersuite() != ciphersuite) {
+            return Err(MlsError::GroupCreation("KeyPackages of different suites".to_string()));
+        }
         // Step 1: Create the group with only ourselves
         let mut group = MlsGroup::builder()
-            .with_group_id(GroupId::random(provider.rand()))
+            .with_group_id(group_id.map(GroupId::from_slice).unwrap_or_else(|| GroupId::random(provider.rand())))
             .with_wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
             .sender_ratchet_configuration(alpha_sender_ratchet())
-            .ciphersuite(DEFAULT_CIPHERSUITE)
+            .max_past_epochs(PAST_EPOCHS)
+            .ciphersuite(ciphersuite)
             .build(provider, signer, credential)
             .map_err(|e| MlsError::GroupCreation(format!("{e:?}")))?;
 
@@ -150,6 +176,16 @@ impl AlphaGroup {
         group
             .merge_pending_commit(provider)
             .map_err(|e| MlsError::GroupCreation(format!("Merge initial commit: {e:?}")))?;
+
+        // Alone in the group, an empty self-update is the only way to move its epoch.
+        while group.epoch().as_u64() < epoch_floor {
+            group
+                .self_update(provider, signer, LeafNodeParameters::default())
+                .map_err(|e| MlsError::GroupCreation(format!("epoch step: {e:?}")))?;
+            group
+                .merge_pending_commit(provider)
+                .map_err(|e| MlsError::GroupCreation(format!("epoch step merge: {e:?}")))?;
+        }
 
         // Step 2: Add the peer (every phone of theirs, and our other ones)
         let (commit_msg, welcome_msg, _group_info) = group
@@ -180,13 +216,15 @@ impl AlphaGroup {
         provider: &impl OpenMlsProvider,
         signer: &impl openmls_traits::signatures::Signer,
         credential: CredentialWithKey,
+        ciphersuite: Ciphersuite,
     ) -> Result<Self, MlsError> {
         let mut group = MlsGroup::builder()
             .with_group_id(GroupId::random(provider.rand()))
             .with_wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
             .sender_ratchet_configuration(alpha_sender_ratchet())
-            .ciphersuite(DEFAULT_CIPHERSUITE)
+            .max_past_epochs(PAST_EPOCHS)
+            .ciphersuite(ciphersuite)
             .build(provider, signer, credential)
             .map_err(|e| MlsError::GroupCreation(format!("{e:?}")))?;
 
@@ -367,6 +405,22 @@ impl AlphaGroup {
         self.group
             .merge_pending_commit(provider)
             .map_err(|e| MlsError::Other(format!("rebind merge: {e:?}")))?;
+        bundle.commit().to_bytes().map_err(|e| MlsError::TlsCodec(format!("{e:?}")))
+    }
+
+    /// A self-update with fresh leaf keys; returns the commit to be sent.
+    pub fn rotate_own_leaf(
+        &mut self,
+        provider: &impl OpenMlsProvider,
+        signer: &impl openmls_traits::signatures::Signer,
+    ) -> Result<Vec<u8>, MlsError> {
+        let bundle = self
+            .group
+            .self_update(provider, signer, LeafNodeParameters::default())
+            .map_err(|e| MlsError::Other(format!("rotate own leaf: {e:?}")))?;
+        self.group
+            .merge_pending_commit(provider)
+            .map_err(|e| MlsError::Other(format!("rotate merge: {e:?}")))?;
         bundle.commit().to_bytes().map_err(|e| MlsError::TlsCodec(format!("{e:?}")))
     }
 
@@ -617,6 +671,11 @@ impl AlphaGroup {
         self.group.epoch().as_u64()
     }
 
+    /// The suite this group was created with.
+    pub fn ciphersuite(&self) -> Ciphersuite {
+        self.group.ciphersuite()
+    }
+
     /// Get the group ID as raw bytes.
     pub fn group_id(&self) -> Vec<u8> {
         self.group.group_id().as_slice().to_vec()
@@ -703,8 +762,13 @@ impl AlphaGroup {
         group_id: &[u8],
     ) -> Result<Option<Self>, MlsError> {
         let gid = GroupId::from_slice(group_id);
-        let group = MlsGroup::load(provider.storage(), &gid)
+        let mut group = MlsGroup::load(provider.storage(), &gid)
             .map_err(|e| MlsError::Storage(format!("{e:?}")))?;
+        // Groups made before past epochs were kept (or other settings) take the current config.
+        if let Some(g) = group.as_mut().filter(|g| *g.configuration() != default_join_config()) {
+            g.set_configuration(provider.storage(), &default_join_config())
+                .map_err(|e| MlsError::Storage(format!("{e:?}")))?;
+        }
         Ok(group.map(|g| Self { group: g }))
     }
 

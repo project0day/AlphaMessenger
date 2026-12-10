@@ -416,9 +416,10 @@ impl EventProcessor {
             return self.process_permissions_message(chat_id, &alpha_msg, sender_id);
         }
 
-        // Group audit-log entries. Append to the local log; never rows.
+        // Group audit-log entries: the admins' log, and the group's history for
+        // the changes members see there.
         if alpha_msg.is_audit_entry() {
-            if let AlphaMessage::GroupAuditEntry { id, actor_pubkey, actor_name, action, target_pubkey, target_name, ts } = &alpha_msg {
+            if let AlphaMessage::GroupAuditEntry { id, actor_pubkey, actor_name, action, target_pubkey, target_name, ts, detail } = &alpha_msg {
                 let conn = self.db.connection();
                 // The entry speaks for its sender only: a member may not write
                 // "X left" or "X banned Y" in someone else's name (a forged
@@ -431,7 +432,21 @@ impl EventProcessor {
                 alpha_database::group_roles::append_audit(
                     &conn, chat_id, id, actor_pubkey, actor_name, action, target_pubkey, target_name, ts,
                 );
- // A "leave" audit means the actor is dropping out. other messengers the FFI
+                // Lifting a ban is shared like the ban itself: every admin's list follows.
+                if action == "unban" && update_allowed(&conn, chat_id, actor_pubkey, action, target_pubkey) {
+                    alpha_database::group_roles::clear_ban(&conn, chat_id, target_pubkey);
+                }
+                if alpha_database::group_roles::shows_in_history(action) {
+                    if update_allowed(&conn, chat_id, actor_pubkey, action, target_pubkey) {
+                        let detail = alpha_database::group_roles::update_detail(actor_name, target_name, detail);
+                        alpha_database::group_roles::record_update(
+                            &conn, chat_id, id, actor_pubkey, action, target_pubkey, &detail, ts,
+                        );
+                    } else {
+                        tracing::warn!("group update {} in {} not shown: its sender may not make it", action, chat_id);
+                    }
+                }
+                // A "leave" audit means the actor is dropping out. It is surfaced to the FFI
                 // layer so an OWNER/ADMIN can perform the real MLS removal (their
                 // own self-leave is only a proposal nobody commits otherwise).
                 if action == "leave" && !actor_pubkey.is_empty() {
@@ -642,11 +657,17 @@ impl EventProcessor {
         }
 
         // Pin / unpin: the shared pinned list, by the sender's right to pin.
-        if let AlphaMessage::PinMessage { target_id, unpin, .. } = &alpha_msg {
+        if let AlphaMessage::PinMessage { target_id, unpin, ts } = &alpha_msg {
             let conn = self.db.connection();
             let sender_pubkey = alpha_database::policy::sender_pubkey(&conn, chat_id, sender_id).unwrap_or_default();
             if alpha_database::group_roles::may_pin(&conn, chat_id, &sender_pubkey) {
                 alpha_database::group_roles::set_pinned(&conn, chat_id, target_id, !*unpin);
+                if !*unpin && !sender_pubkey.is_empty() {
+                    alpha_database::group_roles::record_update(
+                        &conn, chat_id, &format!("pin:{target_id}:{ts}"), &sender_pubkey, "pin", "",
+                        &serde_json::json!({ "m": target_id }).to_string(), ts,
+                    );
+                }
             } else {
                 tracing::warn!("PinMessage ignored: sender may not pin in {}", chat_id);
             }
@@ -1044,7 +1065,20 @@ impl EventProcessor {
                     };
 
                 let pubkey_bytes: Vec<u8> = hex::decode(sender_id).unwrap_or_default();
-                let applied = {
+                // A member copy is the narrower view the sender gives a group; one
+                // arriving through a group never replaces what their copy to us as a
+                // contact (odd stored version) gave. Only the direct chat may narrow it.
+                let shadowed = rank == 0 && {
+                    let conn = self.db.connection();
+                    let via_group = alpha_database::ChatRepo::get(&conn, chat_id).ok().flatten()
+                        .is_some_and(|c| matches!(c.chat_type, alpha_database::models::ChatType::Group));
+                    via_group && ContactRepo::get(&conn, sender_id).ok().flatten()
+                        .is_some_and(|c| c.profile_version > 0 && c.profile_version % 2 == 1)
+                };
+                let applied = if shadowed {
+                    tracing::info!(target: "ACCOUNT", "ProfileUpdate v{} from a group kept out: a contact copy is held", version);
+                    false
+                } else {
                     let conn = self.db.connection();
                     ContactRepo::upsert_profile(
                         &conn, sender_id, &pubkey_bytes, display_name, bio,
@@ -1415,7 +1449,11 @@ impl EventProcessor {
             tracing::warn!("GroupDisbanded ignored in {}: not from the owner", chat_id);
             return Ok(ProcessedEvent::ChatMetadataUpdated { chat_id: chat_id.to_string() });
         }
-        // Lock the group now; the core then wipes it (it owns the MLS state).
+        let ts = chrono::Utc::now().to_rfc3339();
+        alpha_database::group_roles::record_update(
+            &conn, chat_id, &format!("deleted:{chat_id}"), &sender_pk, "deleted", "", "{}", &ts,
+        );
+        // Lock the group now; the core then drops its MLS state.
         let _ = alpha_database::MlsGroupRepo::update(&conn, chat_id, None, Some(false));
         tracing::info!("process_disband: group {} disbanded by owner", chat_id);
         Ok(ProcessedEvent::ChatDisbanded { chat_id: chat_id.to_string() })
@@ -1459,7 +1497,7 @@ impl EventProcessor {
     /// Check an incoming `GroupBan`: the sender must outrank the target.
     fn process_ban_message(&self, chat_id: &str, alpha_msg: &AlphaMessage, sender_id: &str) -> Result<ProcessedEvent> {
         use alpha_database::group_roles;
-        let AlphaMessage::GroupBan { target_pubkey, reason, .. } = alpha_msg else {
+        let AlphaMessage::GroupBan { target_pubkey, reason, ts } = alpha_msg else {
             return Err(SyncError::MessageProcessing("non-ban message".to_string()));
         };
         let conn = self.db.connection();
@@ -1470,6 +1508,12 @@ impl EventProcessor {
             tracing::warn!("GroupBan ignored in {}: {} (role {}) may not ban", chat_id, sender_id, actor_role);
             return Ok(ProcessedEvent::ChatMetadataUpdated { chat_id: chat_id.to_string() });
         }
+        // The ban itself is the history row: it comes with its effect, never after it.
+        group_roles::record_update(
+            &conn, chat_id, &format!("ban:{target_pubkey}:{ts}"), &sender_pubkey, "ban", target_pubkey,
+            &serde_json::json!({ "r": reason.chars().take(300).collect::<String>() }).to_string(), ts,
+        );
+        group_roles::set_ban(&conn, chat_id, target_pubkey, &sender_pubkey, &reason.chars().take(300).collect::<String>(), ts);
         Ok(ProcessedEvent::MemberBanned {
             chat_id: chat_id.to_string(),
             target_pubkey: target_pubkey.clone(),
@@ -2085,6 +2129,22 @@ fn strip_local_paths(media_ref: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(media_ref) {
         Ok(mut v) => { strip(&mut v); v.to_string() }
         Err(_) => media_ref.to_string(),
+    }
+}
+
+/// May [actor] make this change, as far as the group's history goes? A line
+/// there says who did what, so it is shown only for what they may do.
+fn update_allowed(conn: &alpha_database::Connection, chat_id: &str, actor: &str, action: &str, target: &str) -> bool {
+    use alpha_database::group_roles::{role_of, ROLE_ADMIN, ROLE_MODERATOR, ROLE_OWNER};
+    let role = role_of(conn, chat_id, actor);
+    let staff = role == ROLE_OWNER || role == ROLE_ADMIN || role == ROLE_MODERATOR;
+    match action {
+        "leave" => actor == target,
+        "join" => actor == target || staff,
+        "remove" | "ban" | "unban" => alpha_messages::can_remove(&role, &role_of(conn, chat_id, target)),
+        "role_admin" | "role_moderator" | "role_member" | "role_owner" | "perms" | "closed" | "opened"
+        | "approved" | "deleted" => staff,
+        _ => true,
     }
 }
 

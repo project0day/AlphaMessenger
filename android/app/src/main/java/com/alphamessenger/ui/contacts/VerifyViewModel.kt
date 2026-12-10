@@ -26,6 +26,8 @@ data class VerifyUiState(
     val keyChanged: Boolean = false,
     /** The peer's key in this chat is signed by their account key. */
     val proven: Boolean = false,
+    /** Keys agreed with the hybrid post-quantum suite; null while unknown. */
+    val postQuantum: Boolean? = null,
     /** Result of the last QR scan: true = match, false = mismatch, null = none. */
     val scanMatch: Boolean? = null,
     val error: String? = null,
@@ -65,6 +67,7 @@ class VerifyViewModel @Inject constructor(
                     isVerified = info.optBoolean("verified"),
                     keyChanged = info.optBoolean("changed"),
                     proven = info.optBoolean("proven"),
+                    postQuantum = repository.isPostQuantum(chatId),
                     isLoading = false,
                 )
             }.onFailure {

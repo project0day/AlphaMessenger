@@ -453,7 +453,7 @@ private fun GroupPhoto(state: ContactInfoUiState, size: Int, onClick: (() -> Uni
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-com.alphamessenger.ui.components.GroupAvatarPlaceholder(Modifier.matchParentSize())
+        com.alphamessenger.ui.components.GroupAvatarPlaceholder(state.chatId, state.channel != null, Modifier.matchParentSize())
         if (request != null) {
             AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
         }
@@ -783,11 +783,8 @@ private fun BlacklistPage(state: ContactInfoUiState, viewModel: ContactInfoViewM
                 PersonRow(
                     name = ban.name.ifBlank { "peer…${ban.npub.takeLast(8)}" },
                     avatarPath = ban.avatarPath, seed = ban.npub,
-                    subtitle = when {
-                        ban.reason.isNotBlank() -> stringResource(R.string.ban_reason_value, ban.reason)
-                        ban.isPermanent -> stringResource(R.string.ban_permanent_label)
-                        else -> stringResource(R.string.ban_until, formatBanUntil(ban.untilMs))
-                    },
+                    subtitle = if (ban.reason.isNotBlank()) stringResource(R.string.ban_reason_value, ban.reason)
+                        else stringResource(R.string.ban_permanent_label),
                     onClick = null,
                 ) {
                     TextButton(onClick = { viewModel.unbanMember(ban.npub) }) {

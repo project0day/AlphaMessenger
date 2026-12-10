@@ -444,7 +444,9 @@ impl AlphaMessengerCore {
         let (gid, epoch) = {
             let mut mls = self.mls_session.lock()
                 .map_err(|e| MessengerError::InternalError { description: e.to_string() })?;
-            let gid = mls.create_group_as(persona)
+            // The secret chat takes the suite of the chat it starts from: both sides know it.
+            let suite = mls.group_ciphersuite(&hex::decode(&chat_id).unwrap_or_default()).unwrap_or(alpha_mls::DEFAULT_CIPHERSUITE);
+            let gid = mls.create_group_as(persona, suite)
                 .map_err(|e| MessengerError::CryptoError { description: format!("secret group: {}", e) })?;
             let epoch = mls.group_info(&gid).map(|i| i.epoch).unwrap_or(0);
             (gid, epoch)
@@ -517,7 +519,7 @@ impl AlphaMessengerCore {
         let kp = {
             let mls = self.mls_session.lock()
                 .map_err(|e| MessengerError::InternalError { description: e.to_string() })?;
-            mls.generate_key_package_as(&persona)
+            mls.generate_key_package_as(&persona, mls.group_ciphersuite(&hex::decode(&chat_id).unwrap_or_default()).unwrap_or(alpha_mls::DEFAULT_CIPHERSUITE))
                 .and_then(|k| k.key_package_bytes())
                 .map_err(|e| MessengerError::CryptoError { description: format!("key package: {}", e) })?
         };

@@ -29,6 +29,21 @@ pub const DEFAULT_CIPHERSUITE: Ciphersuite =
 /// The numeric ciphersuite ID as defined in RFC 9420.
 pub const DEFAULT_CIPHERSUITE_ID: u16 = 0x0001;
 
+/// The post-quantum hybrid suite: X-Wing (X25519 + ML-KEM-768) for HPKE,
+/// ChaCha20-Poly1305, SHA-256, Ed25519 signatures. New chats use it when every
+/// member offers a KeyPackage in it; a group keeps the suite it was created with.
+pub const HYBRID_CIPHERSUITE: Ciphersuite =
+    Ciphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519;
+
+/// Every suite this app speaks, the preferred first.
+pub const SUPPORTED_CIPHERSUITES: [Ciphersuite; 2] = [HYBRID_CIPHERSUITE, DEFAULT_CIPHERSUITE];
+
+/// The suite a TLS-encoded KeyPackage is made for (its second field), unvalidated.
+pub fn key_package_suite(bytes: &[u8]) -> Option<Ciphersuite> {
+    let id = u16::from_be_bytes([*bytes.get(2)?, *bytes.get(3)?]);
+    Ciphersuite::try_from(id).ok()
+}
+
 /// Wrapper around OpenMLS BasicCredential with convenience methods.
 ///
 /// In AlphaMessenger, a credential consists of an identity (e.g. a

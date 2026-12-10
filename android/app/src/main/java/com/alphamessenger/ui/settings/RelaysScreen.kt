@@ -301,9 +301,9 @@ fun RelaysScreen(
     }
 }
 
-// --- Own media servers ---
+// --- Media servers ---
 
-/** The user's own media servers: new files land there first, the public ones keep copies too. */
+/** The media servers in use; files go to the fastest that answer. */
 @Composable
 private fun MediaServersSection(repository: com.alphamessenger.data.AlphaCoreRepository, colors: AlphaColorScheme) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()

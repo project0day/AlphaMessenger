@@ -52,6 +52,8 @@ class ChatOverlays {
     /** Search → "Go to date", and the message the list then jumps to. */
     var pickSearchDate by mutableStateOf(false)
     var jumpRequest by mutableStateOf<String?>(null)
+    /** The pending jump opens the chat at its first unread: top-aligned, at once, no highlight. */
+    var jumpOpensUnread = false
     /** A picked place, waiting for "send". */
     var pendingLocation by mutableStateOf<LocationData?>(null)
     /** A channel post's author card (the channel speaks, not a person). */

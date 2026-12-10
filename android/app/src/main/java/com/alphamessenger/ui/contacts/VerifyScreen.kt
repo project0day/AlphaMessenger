@@ -109,6 +109,15 @@ fun VerifyScreen(
                     }),
                     CalloutKind.Info,
                 )
+                state.postQuantum?.let { pq ->
+                    OnbCardRow(
+                        icon = if (pq) AlphaIcons.Outlined.PostQuantumShield else AlphaIcons.Outlined.Shield,
+                        title = stringResource(if (pq) R.string.pq_title_on else R.string.pq_title_off),
+                        note = stringResource(if (pq) R.string.pq_note_on else R.string.pq_note_off),
+                        iconTint = if (pq) cs.success else cs.textMuted,
+                        iconBackground = (if (pq) cs.success else cs.textMuted).copy(alpha = 0.14f),
+                    )
+                }
                 when (state.scanMatch) {
                     true -> OnbCallout(stringResource(R.string.verify_scan_match), CalloutKind.Info)
                     false -> OnbCallout(stringResource(R.string.verify_scan_mismatch), CalloutKind.Error)

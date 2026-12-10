@@ -73,3 +73,49 @@ fn a_real_re_key_replaces_the_group_once_applied() {
     assert!(bob.group_epoch(&gid).unwrap() > old_epoch);
     assert!(reads(&mut owner, &mut bob, &gid, b"after re-key"));
 }
+
+#[test]
+fn a_classic_direct_chat_is_rebuilt_on_the_hybrid_suite_in_place() {
+    let mut alice = session("alice");
+    let mut bob = session("bob");
+    let kp = bob.generate_key_packages().unwrap().key_package_bytes().unwrap();
+    let (gid, _c, welcome) = alice.create_direct_chat(&kp).unwrap();
+    bob.join_chat(&welcome).unwrap();
+    assert!(reads(&mut alice, &mut bob, &gid, b"classic"));
+    assert_eq!(alice.group_ciphersuite(&gid), Some(alpha_mls::DEFAULT_CIPHERSUITE));
+    let old_epoch = bob.group_epoch(&gid).unwrap();
+
+    let hybrid = bob.generate_key_package_in(alpha_mls::HYBRID_CIPHERSUITE).unwrap().key_package_bytes().unwrap();
+    let (_commit, welcome, epoch) = alice.rebuild_direct_chat(&gid, &[hybrid], 4).unwrap();
+    assert!(epoch > old_epoch + 4);
+
+    let staged = bob.stage_rejoin(&welcome).unwrap();
+    assert_eq!(staged.group_id(), gid);
+    assert_eq!(staged.epoch(), epoch);
+    assert_eq!(staged.sender().unwrap().1, alice.signer_public());
+    bob.commit_rejoin(staged).unwrap();
+
+    assert_eq!(bob.group_ciphersuite(&gid), Some(alpha_mls::HYBRID_CIPHERSUITE));
+    assert!(reads(&mut alice, &mut bob, &gid, b"hybrid out"));
+    assert!(reads(&mut bob, &mut alice, &gid, b"hybrid back"));
+}
+
+#[test]
+fn a_message_sent_just_before_a_key_rotation_still_reads() {
+    let mut alice = session("alice");
+    let mut bob = session("bob");
+    let kp = bob.generate_key_package_in(alpha_mls::HYBRID_CIPHERSUITE).unwrap().key_package_bytes().unwrap();
+    let (gid, _c, welcome) = alice.create_direct_chat(&kp).unwrap();
+    bob.join_chat(&welcome).unwrap();
+    let before = alice.group_epoch(&gid).unwrap();
+
+    let late = bob.send(&gid, b"in flight").unwrap();
+    let commit = alice.rotate_own_leaf(&gid).unwrap();
+    assert_eq!(alice.group_epoch(&gid), Some(before + 1));
+    bob.receive(&gid, &commit).unwrap();
+    assert_eq!(bob.group_epoch(&gid), Some(before + 1));
+
+    assert!(matches!(alice.receive(&gid, &late), Ok(ReceivedMessage::Application { data, .. }) if data == b"in flight"));
+    assert!(reads(&mut alice, &mut bob, &gid, b"after rotation"));
+    assert!(reads(&mut bob, &mut alice, &gid, b"and back"));
+}

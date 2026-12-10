@@ -1,6 +1,7 @@
 package com.alphamessenger.ui.chat
 
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.withFrameNanos
 
@@ -18,6 +19,8 @@ sealed interface ScrollIntent {
     object ToTop : ScrollIntent
     /** Animate to a message by index (menu, deep-link, reply quote). */
     data class JumpTo(val index: Int) : ScrollIntent
+    /** Opening at the first unread: its row's top edge lands at the top of the list, at once. */
+    data class OpenAt(val index: Int) : ScrollIntent
 }
 
 object ScrollCoordinator {
@@ -75,6 +78,28 @@ object ScrollCoordinator {
                 awaitFrame()
                 runCatching { listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) }
             }
+            is ScrollIntent.OpenAt -> runCatching {
+                val target = intent.index.coerceAtLeast(0)
+                // One scroll pass: each step is measured at once, so no frame shows a
+                // halfway position (a jump to the row, then a second move, flashed the
+                // newer bubbles rising from under the composer).
+                listState.scroll {
+                    repeat(OPEN_MAX_SCREENS) {
+                        val info = listState.layoutInfo
+                        val view = info.viewportEndOffset - info.viewportStartOffset - info.beforeContentPadding - info.afterContentPadding
+                        val item = info.visibleItemsInfo.firstOrNull { it.index == target }
+                        if (item != null) {
+                            // Reversed list: offsets run up from the bottom, so the top edge sits at offset + size.
+                            val delta = item.offset - (view - item.size)
+                            if (delta != 0) scrollBy(delta.toFloat())
+                            return@scroll
+                        }
+                        // Not built yet: a screen further towards it (older rows are up).
+                        val up = target > (info.visibleItemsInfo.lastOrNull()?.index ?: 0)
+                        if (scrollBy(if (up) view.toFloat() else -view.toFloat()) == 0f) return@scroll
+                    }
+                }
+            }
             is ScrollIntent.JumpTo -> {
                 // Gliding over many messages builds every bubble on the way — a heavy
                 // one (album, video) stalls the glide for a moment. Far away: jump to
@@ -102,6 +127,8 @@ object ScrollCoordinator {
 
     private suspend fun awaitFrame() = withFrameNanos { }
 
+    /** How far opening at the first unread goes looking for it, in screens. */
+    private const val OPEN_MAX_SCREENS = 40
     /** How many messages a jump still glides over at its end. */
     private const val GLIDE_ITEMS = 6
     /** How far the down button glides at its end, in screens. */

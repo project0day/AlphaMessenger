@@ -492,6 +492,10 @@ pub enum AlphaMessage {
         target_name: String,
         /// RFC3339 timestamp.
         ts: String,
+        /// What changed, where the action has a value (a new title: `{"title": …}`);
+        /// JSON, empty for none.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
     },
 
     /// Group disbanded: the OWNER deleted the whole group. Broadcast by the owner

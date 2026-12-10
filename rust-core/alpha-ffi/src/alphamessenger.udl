@@ -114,7 +114,8 @@ enum MessageType {
     "delete",
     "disappearing",
     "media",
-    "read_signal"
+    "read_signal",
+    "group_update"
 };
 
 // Expiry policy for ephemeral messages (enum with associated data)
@@ -205,6 +206,22 @@ dictionary ChatInfo {
     u32 member_count;
     string my_role;
     string channel_settings;
+    // Reactions on my messages not seen yet, and the newest one's emoji.
+    u32 unread_reactions = 0;
+    string unread_reaction_emoji = "";
+    // Groups: unread messages that name me or answer me.
+    u32 unread_mentions = 0;
+};
+
+dictionary ChatAttention {
+    string? first_unread;
+    sequence<string> mentions;
+    sequence<string> reactions;
+};
+
+dictionary ChatMuteExceptions {
+    boolean mentions;
+    boolean replies;
 };
 
 dictionary PeerProfile {
@@ -339,6 +356,12 @@ interface AlphaMessengerCore {
     // Atomic: wrong password rejected before any SQL runs; on failure rolls back.
     [Throws=MessengerError]
     void import_backup(bytes container, string password);
+    // A file of app settings sealed with its own password (Argon2id + AEAD).
+    // `kind` names what it holds; opening checks it. Wrong password ⇒ CryptoError.
+    [Throws=MessengerError]
+    bytes seal_settings_file(string kind, bytes data, string password);
+    [Throws=MessengerError]
+    bytes open_settings_file(string kind, bytes container, string password);
 
     /// Delete a 1:1 chat here and at the other side (a group: here only).
     [Throws=MessengerError]
@@ -438,6 +461,10 @@ interface AlphaMessengerCore {
     sequence<string> stored_media();
     [Throws=MessengerError]
     boolean refresh_leaf_binding(string chat_id);
+    [Throws=MessengerError]
+    boolean maintain_chat_keys(string chat_id);
+    u32 maintain_all_chat_keys();
+    boolean chat_is_post_quantum(string chat_id);
     [Throws=MessengerError]
     sequence<MessageInfo> chat_media(string chat_id, sequence<string> kinds, u32 limit, u32 offset);
     [Throws=MessengerError]
@@ -733,6 +760,17 @@ interface AlphaMessengerCore {
     string note_peer_activity(string chat_id, string sender_id);
     [Throws=MessengerError]
     void mark_chat_read(string chat_id);
+    // The newest reaction on my messages not seen yet (JSON), "" when none.
+    string latest_unread_reaction(string chat_id);
+    // Where a chat needs its reader: first unread, unread mentions, unseen reactions.
+    ChatAttention chat_attention(string chat_id);
+    // The reactions on these messages of mine were on screen.
+    [Throws=MessengerError]
+    void mark_reactions_seen(string chat_id, sequence<string> message_ids);
+    boolean breaks_through_mute(string chat_id, string message_id);
+    ChatMuteExceptions chat_mute_exceptions(string chat_id);
+    [Throws=MessengerError]
+    void set_chat_mute_exceptions(string chat_id, ChatMuteExceptions exceptions);
     [Throws=MessengerError]
     void mark_chat_read_through(string chat_id, string message_id);
     [Throws=MessengerError]
@@ -750,6 +788,9 @@ interface AlphaMessengerCore {
     void ban_member(string chat_id, string npub_or_hex, u32 leaf_index, string reason);
     // Our ban in a chat: {"reason","at"} or "".
     string chat_ban(string chat_id);
+    [Throws=MessengerError]
+    void unban_member(string chat_id, string npub_or_hex);
+    string group_bans(string chat_id);
 [Throws=MessengerError]
     string remove_member(string chat_id, u32 leaf_index);
 

@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 /** Settings → Assistant: the profiles, a new one, and the journal. */
 @Composable
 fun AssistantSettingsScreen(
+    repository: AlphaCoreRepository,
     onBack: () -> Unit,
     onEdit: (profileId: String?) -> Unit,
     onNewCouncil: () -> Unit,
@@ -103,6 +104,7 @@ fun AssistantSettingsScreen(
             OptionRow(title = stringResource(R.string.assistant_journal), subtitle = stringResource(R.string.assistant_journal_hint), icon = AlphaIcons.Outlined.History, onClick = onJournal)
         }
         OptionNote(stringResource(R.string.assistant_privacy_note))
+        AssistantTransferGroup(repository)
     }
 }
 

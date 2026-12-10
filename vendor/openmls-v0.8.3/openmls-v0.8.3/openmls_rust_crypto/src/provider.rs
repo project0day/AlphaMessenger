@@ -58,9 +58,7 @@ fn kem_mode(kem: HpkeKemType) -> hpke_types::KemAlgorithm {
         HpkeKemType::DhKemP521 => hpke_types::KemAlgorithm::DhKemP521,
         HpkeKemType::DhKem25519 => hpke_types::KemAlgorithm::DhKem25519,
         HpkeKemType::DhKem448 => hpke_types::KemAlgorithm::DhKem448,
-        HpkeKemType::XWingKemDraft6 => {
-            unimplemented!("XWingKemDraft6 is not supported by the RustCrypto provider.")
-        }
+        HpkeKemType::XWingKemDraft6 => hpke_types::KemAlgorithm::XWingDraft06,
     }
 }
 
@@ -83,12 +81,38 @@ fn aead_mode(aead: HpkeAeadType) -> hpke_types::AeadAlgorithm {
     }
 }
 
+fn hpke_with<C: hpke_rs_crypto::HpkeCrypto>(config: HpkeConfig) -> Hpke<C> {
+    Hpke::<C>::new(
+        hpke::Mode::Base,
+        kem_mode(config.0),
+        kdf_mode(config.1),
+        aead_mode(config.2),
+    )
+}
+
+/// Runs `$body` with an HPKE instance bound to `$h`: X-Wing (hybrid X25519 +
+/// ML-KEM-768) on the libcrux backend, which implements it; every other KEM on RustCrypto.
+macro_rules! with_hpke {
+    ($config:expr, |$h:ident| $body:expr) => {{
+        if $config.0 == HpkeKemType::XWingKemDraft6 {
+            #[allow(unused_mut)]
+            let mut $h = hpke_with::<hpke_rs_libcrux::HpkeLibcrux>($config);
+            $body
+        } else {
+            #[allow(unused_mut)]
+            let mut $h = hpke_with::<HpkeRustCrypto>($config);
+            $body
+        }
+    }};
+}
+
 impl OpenMlsCrypto for RustCrypto {
     fn supports(&self, ciphersuite: Ciphersuite) -> Result<(), CryptoError> {
         match ciphersuite {
             Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519
             | Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519
-            | Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256 => Ok(()),
+            | Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256
+            | Ciphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519 => Ok(()),
             _ => Err(CryptoError::UnsupportedCiphersuite),
         }
     }
@@ -98,6 +122,7 @@ impl OpenMlsCrypto for RustCrypto {
             Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
             Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519,
             Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256,
+            Ciphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519,
         ]
     }
 
@@ -333,8 +358,8 @@ impl OpenMlsCrypto for RustCrypto {
         aad: &[u8],
         ptxt: &[u8],
     ) -> Result<types::HpkeCiphertext, CryptoError> {
-        let (kem_output, ciphertext) = hpke_from_config(config)
-            .seal(&pk_r.into(), info, aad, ptxt, None, None, None)
+        let (kem_output, ciphertext) = with_hpke!(config, |h| h
+            .seal(&pk_r.into(), info, aad, ptxt, None, None, None))
             .map_err(|e| match e {
                 hpke::HpkeError::InvalidInput => CryptoError::InvalidLength,
                 _ => CryptoError::CryptoLibraryError,
@@ -353,7 +378,7 @@ impl OpenMlsCrypto for RustCrypto {
         info: &[u8],
         aad: &[u8],
     ) -> Result<Vec<u8>, CryptoError> {
-        hpke_from_config(config)
+        with_hpke!(config, |h| h
             .open(
                 input.kem_output.as_slice(),
                 &sk_r.into(),
@@ -363,7 +388,7 @@ impl OpenMlsCrypto for RustCrypto {
                 None,
                 None,
                 None,
-            )
+            ))
             .map_err(|_| CryptoError::HpkeDecryptionError)
     }
 
@@ -375,12 +400,15 @@ impl OpenMlsCrypto for RustCrypto {
         exporter_context: &[u8],
         exporter_length: usize,
     ) -> Result<(Vec<u8>, ExporterSecret), CryptoError> {
-        let (kem_output, context) = hpke_from_config(config)
-            .setup_sender(&pk_r.into(), info, None, None, None)
-            .map_err(|_| CryptoError::SenderSetupError)?;
-        let exported_secret = context
-            .export(exporter_context, exporter_length)
-            .map_err(|_| CryptoError::ExporterError)?;
+        let (kem_output, exported_secret) = with_hpke!(config, |h| {
+            let (kem_output, context) = h
+                .setup_sender(&pk_r.into(), info, None, None, None)
+                .map_err(|_| CryptoError::SenderSetupError)?;
+            let exported = context
+                .export(exporter_context, exporter_length)
+                .map_err(|_| CryptoError::ExporterError)?;
+            (kem_output, exported)
+        });
         Ok((kem_output, exported_secret.into()))
     }
 
@@ -393,12 +421,14 @@ impl OpenMlsCrypto for RustCrypto {
         exporter_context: &[u8],
         exporter_length: usize,
     ) -> Result<ExporterSecret, CryptoError> {
-        let context = hpke_from_config(config)
-            .setup_receiver(enc, &sk_r.into(), info, None, None, None)
-            .map_err(|_| CryptoError::ReceiverSetupError)?;
-        let exported_secret = context
-            .export(exporter_context, exporter_length)
-            .map_err(|_| CryptoError::ExporterError)?;
+        let exported_secret = with_hpke!(config, |h| {
+            let context = h
+                .setup_receiver(enc, &sk_r.into(), info, None, None, None)
+                .map_err(|_| CryptoError::ReceiverSetupError)?;
+            context
+                .export(exporter_context, exporter_length)
+                .map_err(|_| CryptoError::ExporterError)?
+        });
         Ok(exported_secret.into())
     }
 
@@ -407,8 +437,8 @@ impl OpenMlsCrypto for RustCrypto {
         config: HpkeConfig,
         ikm: &[u8],
     ) -> Result<types::HpkeKeyPair, CryptoError> {
-        let kp = hpke_from_config(config)
-            .derive_key_pair(ikm)
+        let kp = with_hpke!(config, |h| h
+            .derive_key_pair(ikm))
             .map_err(|e| match e {
                 hpke::HpkeError::InvalidInput => CryptoError::InvalidLength,
                 _ => CryptoError::CryptoLibraryError,
@@ -421,14 +451,6 @@ impl OpenMlsCrypto for RustCrypto {
     }
 }
 
-fn hpke_from_config(config: HpkeConfig) -> Hpke<HpkeRustCrypto> {
-    Hpke::<HpkeRustCrypto>::new(
-        hpke::Mode::Base,
-        kem_mode(config.0),
-        kdf_mode(config.1),
-        aead_mode(config.2),
-    )
-}
 
 impl OpenMlsRand for RustCrypto {
     type Error = RandError;

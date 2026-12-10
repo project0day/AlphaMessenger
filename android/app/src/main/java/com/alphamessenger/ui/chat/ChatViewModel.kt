@@ -783,9 +783,81 @@ class ChatViewModel @Inject constructor(
         val through = seenThrough ?: return
         // Never send read receipts to a blocked 1:1 peer (no "read").
         if (!screenActive || _uiState.value.peerBlocked || through == lastReadThrough) return
+        // Nothing is read before the visit's first unread message is known: it marks where the reader stopped.
+        if (_attention.value?.chatId != currentChatId) return
         lastReadThrough = through
         val chat = currentChatId
-        viewModelScope.launch { runCatching { repository.markChatReadThrough(chat, through) } }
+        viewModelScope.launch {
+            runCatching { repository.markChatReadThrough(chat, through) }
+            refreshAttention(chat)
+        }
+    }
+
+    /** What the open chat holds for its reader this visit. [unreadFrom] is fixed when the
+     *  visit starts; mentions and reactions shrink as they are seen. */
+    data class Attention(val chatId: String, val unreadFrom: String?, val mentions: List<String>, val reactions: List<String>)
+
+    private val _attention = MutableStateFlow<Attention?>(null)
+    /** The list has opened at this visit's unread start; it is not taken there again. */
+    var unreadOpened = false
+    val attention: StateFlow<Attention?> = _attention.asStateFlow()
+
+    /** Starts the screen's visit: where the unread part begins is read once, then reading proceeds. */
+    private suspend fun beginVisit(chat: String) {
+        // A discussion shows only a post's comments: the feed's anchors are not in it.
+        val a = if (thread != null) null else repository.chatAttention(chat)
+        if (chat != currentChatId) return
+        unreadOpened = false
+        _attention.value = Attention(chat, a?.firstUnread, a?.mentions.orEmpty(), a?.reactions.orEmpty())
+        kotlinx.coroutines.withContext(Dispatchers.Main) { readSeen() }
+    }
+
+    /** My own message after the unread start ends it: the reader has answered. */
+    private fun dropUnreadOnReply(messages: List<MessageUi>) {
+        val a = _attention.value ?: return
+        val from = a.unreadFrom ?: return
+        val at = messages.indexOfFirst { it.id.substringBefore("#al") == from }
+        if (at >= 0 && (at + 1 until messages.size).any { messages[it].isOutgoing }) _attention.value = a.copy(unreadFrom = null)
+    }
+
+    private suspend fun refreshAttention(chat: String) {
+        val now = _attention.value?.takeIf { it.chatId == chat } ?: return
+        val a = repository.chatAttention(chat)
+        _attention.value = _attention.value?.takeIf { it.chatId == chat }?.copy(mentions = a.mentions, reactions = a.reactions) ?: now
+    }
+
+    /** The reader is taken to [id]: it leaves the button's queue at once. A reaction is
+     *  seen with it (the jump shows it); a mention is read as the list reaches it. */
+    fun attentionVisited(id: String) {
+        val a = _attention.value ?: return
+        _attention.value = a.copy(mentions = a.mentions - id, reactions = a.reactions - id)
+        if (id in a.reactions) viewModelScope.launch {
+            repository.markReactionsSeen(a.chatId, listOf(id))
+            refreshAttention(a.chatId)
+        }
+    }
+
+    /** A jump found no [id] in the chat: reactions on it can never be seen there, so they are let go. */
+    fun jumpTargetGone(id: String) {
+        val a = _attention.value?.takeIf { it.chatId == currentChatId } ?: return
+        if (id !in a.reactions) return
+        _attention.value = a.copy(reactions = a.reactions - id)
+        viewModelScope.launch { repository.markReactionsSeen(a.chatId, listOf(id)) }
+    }
+
+    /** Rows on screen ([keys]): reactions on my messages among them are seen. */
+    fun onVisible(keys: Collection<String>) {
+        val a = _attention.value?.takeIf { it.chatId == currentChatId && it.reactions.isNotEmpty() } ?: return
+        if (!screenActive) return
+        val ids = keys.mapTo(HashSet()) { it.substringBefore('#') }
+        val seen = a.reactions.filter { it in ids }
+        if (seen.isEmpty()) return
+        _attention.value = a.copy(reactions = a.reactions - seen.toSet())
+        val chat = a.chatId
+        viewModelScope.launch {
+            repository.markReactionsSeen(chat, seen)
+            refreshAttention(chat)
+        }
     }
 
     fun startObservingEvents() {
@@ -797,6 +869,8 @@ class ChatViewModel @Inject constructor(
                     // here too left it gone while they went on typing.
                     // Read once its bubble is on screen (onSeen), not on arrival.
                     reloadMessages()
+                    // New mentions and reactions join the buttons; the visit's unread start stays.
+                    launch(Dispatchers.IO) { refreshAttention(message.chatId) }
                 }
             }
         }
@@ -991,6 +1065,7 @@ class ChatViewModel @Inject constructor(
         if (switchingChat) { windowSize = PAGE; hasOlder = true; fetchedRows = -1 }
         if (switchingChat) transfers.clearConsidered()
         currentChatId = chatId
+        if (switchingChat) _attention.value = null
         viewModelScope.launch(Dispatchers.IO) {
             // First render depends on EXACTLY two inputs: messages + ownId. The draft
             // is composer state (secondary) — it is restored AFTER the list is painted,
@@ -1009,6 +1084,8 @@ class ChatViewModel @Inject constructor(
                 }
                 val pendingIds = repository.pendingSendIds()
                 repository.refreshHeld()
+                // Where the unread part starts is known before the first frame: the list opens there.
+                if (_attention.value?.chatId != chatId) beginVisit(chatId)
                 val __ms0 = System.nanoTime()
                 // Opened at a message: one read takes the history down to it (the core
                 // says how far back it is), never the latest page and a jump into nothing.
@@ -1036,8 +1113,10 @@ class ChatViewModel @Inject constructor(
                 fetchedRows = messages.size
                 if (fetchedRows < windowSize.toInt()) hasOlder = false
                 listStamp = ConversationSnapshotCache.stamp()
-                // An old leaf in a 1:1 is re-signed when it is our turn (the core decides).
-                if (switchingChat && thread == null) viewModelScope.launch(Dispatchers.IO) { repository.refreshLeafBinding(chatId) }
+                // An old leaf in a 1:1 is re-signed when it is our turn, else the keys get their upkeep (the core decides).
+                if (switchingChat && thread == null) viewModelScope.launch(Dispatchers.IO) {
+                    if (!repository.refreshLeafBinding(chatId)) repository.maintainChatKeys(chatId)
+                }
 
                 // Draft restore — AFTER the history is on screen (secondary composer
                 // state, off the first-render path). Guard against clobbering anything
@@ -1919,6 +1998,7 @@ class ChatViewModel @Inject constructor(
                 val pendingIds = repository.pendingSendIds()
                 val uiMessages = messages.foldToBubbles(ownId, messageLabels).markWhispers(repository.whisperIds(currentChatId), strings.get(R.string.whisper_title)).let { mergeCallLog(it) }.withRunFlags().groupAlbums().applyPendingSending(pendingIds)
                 seedPendingUploads(uiMessages, pendingIds)
+                dropUnreadOnReply(uiMessages)
                 registerAlbumGroups(uiMessages)
                 reconcileFinishedUploads(uiMessages)
                 // Clean up stale TransferEngine snapshots for messages that no
@@ -3539,7 +3619,7 @@ class ChatViewModel @Inject constructor(
                 )
             }
             is com.alphamessenger.ui.channel.CommentAction.Ban -> viewModelScope.launch(Dispatchers.IO) {
-                val ok = repository.banCommenter(chatId, action.m.senderId, nameOf(action.m), action.m.senderAvatarPath.orEmpty())
+                val ok = repository.banCommenter(chatId, action.m.senderId)
                 if (!ok) _uiState.value = _uiState.value.copy(error = strings.get(R.string.error_generic))
                 reloadMessages()
             }

@@ -65,6 +65,8 @@ import com.alphamessenger.R
 class MessageSyncService : Service() {
 
     companion object {
+        /** A reaction's card quotes this much of the message it is on. */
+        private const val REACTION_QUOTE_MAX = 80
         /** The core already reconnected for the new network: catch up and flush only. */
         private const val REASON_NETWORK = "network-available"
         private const val CHANNEL_ID = "alpha_sync_channel"
@@ -169,6 +171,7 @@ class MessageSyncService : Service() {
 
     private val notifier by lazy { MessageNotifier(applicationContext) }
     @Volatile private var notifPreview: MessageNotifier.Preview = MessageNotifier.Preview.FULL
+    @Volatile private var notifReactions: Boolean = true
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var shotJob: kotlinx.coroutines.Job? = null
@@ -336,6 +339,7 @@ class MessageSyncService : Service() {
                         prefs[androidx.datastore.preferences.core.stringPreferencesKey("notif_preview")]
                     )
                     MessageNotifier.currentPreview = notifPreview
+                    notifReactions = prefs[androidx.datastore.preferences.core.booleanPreferencesKey(com.alphamessenger.ui.settings.NOTIF_REACTIONS_KEY)] ?: true
                 }
             }
         }
@@ -570,6 +574,8 @@ class MessageSyncService : Service() {
                         // The real row is already committed to the DB, so we read
                         // the actual sender + text from there.
                         runCatching { showSignalNotification(message.chatId) }
+                    } else if (message.msgType == uniffi.alphamessenger.MessageType.REACTION && !isActiveChat) {
+                        runCatching { showReactionNotification(message.chatId) }
                     } else if (message.msgType == uniffi.alphamessenger.MessageType.EDIT ||
                                message.msgType == uniffi.alphamessenger.MessageType.DELETE) {
                         // Reflect an edit/delete in the ALREADY-shown card so the
@@ -637,7 +643,7 @@ class MessageSyncService : Service() {
         val chat = runCatching { repository.listChats().firstOrNull { it.id == cid } }.getOrNull()
         val nowSec = System.currentTimeMillis() / 1000L
         // A mention of us gets through a muted group: it was meant for us.
-        if ((chat?.mutedUntil ?: 0u).toLong() > nowSec && !mentionsMe(msg.content)) return
+        if ((chat?.mutedUntil ?: 0u).toLong() > nowSec && !repository.breaksThroughMute(cid, msg.id)) return
 
         // Durable dedup: the same message can be delivered again later (catch-up
         // reprocessing). Never pop a second notification for it.
@@ -732,14 +738,62 @@ class MessageSyncService : Service() {
         )
     }
 
-    /** "@OurName" in [text], as the composer writes it (spaces → "_"). */
-    private suspend fun mentionsMe(text: String?): Boolean {
-        if (text.isNullOrBlank() || '@' !in text) return false
-        val name = runCatching { repository.getMyProfile().displayName }.getOrNull().orEmpty()
-        val token = com.alphamessenger.ui.chat.v2.MentionCandidate(name, "").token
-        if (token.isBlank()) return false
-        return Regex("""(?<![\p{L}\p{N}_.@])@""" + Regex.escape(token) + """(?![\p{L}\p{N}_])""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(text)
+    /** Someone reacted to my message: a line in the chat's card, like a message. */
+    private suspend fun showReactionNotification(chatId: String?) {
+        val cid = chatId?.takeIf { it.isNotBlank() } ?: return
+        if (!notifReactions) return
+        val r = repository.latestUnreadReaction(cid) ?: return
+        val blocked = runCatching {
+            val npub = repository.getPeerNpubForChat(cid)
+            npub.isNotBlank() && repository.isUserBlocked(npub)
+        }.getOrDefault(false)
+        // A request or a secret chat shows nobody and nothing: a reaction there is not worth a card.
+        if (blocked || runCatching { repository.isChatRequest(cid) }.getOrDefault(false) ||
+            repository.secretChatOrigin(cid).isNotEmpty()) return
+        val chat = runCatching { repository.listChats().firstOrNull { it.id == cid } }.getOrNull()
+        if ((chat?.mutedUntil ?: 0u).toLong() > System.currentTimeMillis() / 1000L) return
+        if (!MessageNotifier.markNotified(r.id)) return
+
+        val isGroup = chat?.chatType == "group"
+        val isChannel = isGroup && runCatching { repository.channelCfg(cid).on }.getOrDefault(false)
+        val profile = runCatching { repository.getPeerProfile(r.senderId) }.getOrNull()
+        val senderName = profile?.displayName?.takeIf { it.isNotBlank() }
+            ?: chat?.name?.takeIf { it.isNotBlank() }
+            ?: if (isGroup) getString(R.string.participant_fallback) else getString(R.string.notif_new_message)
+        val quoted = reactionTarget(r)
+        val body = if (quoted.isBlank()) getString(R.string.notif_reaction, r.emoji)
+            else getString(R.string.notif_reaction_to, r.emoji, quoted)
+        val chatTitle = if (isGroup) (chat?.name?.takeIf { it.isNotBlank() } ?: getString(R.string.group_chat)) else senderName
+
+        MessageNotifier.appendLine(
+            cid,
+            MessageNotifier.Line(
+                senderName = senderName,
+                avatarPath = profile?.avatarPath.orEmpty(),
+                text = body,
+                timeMs = System.currentTimeMillis(),
+                isSelf = false,
+                imageUri = null,
+                msgId = r.id,
+            ),
+        )
+        notifier.post(
+            chatId = cid,
+            chatTitle = chatTitle,
+            isGroup = isGroup && !isChannel,
+            unreadCount = (chat?.unreadCount ?: 0u).toInt().coerceAtLeast(1),
+            muted = false,
+            preview = notifPreview,
+            selfAvatarPath = ownAvatarPath(),
+            badge = if (isGroup) MessageNotifier.ChatBadge(isChannel, chat?.avatarPath.orEmpty()) else null,
+        )
+    }
+
+    /** The message a reaction is on, as a short quote ("" when it has no text worth quoting). */
+    private fun reactionTarget(r: com.alphamessenger.data.UnreadReaction): String {
+        val text = r.text.removePrefix(com.alphamessenger.ui.chat.FWD_MARK)
+        if (text.startsWith(com.alphamessenger.ui.chat.TIMER_MARK) || text.startsWith(com.alphamessenger.ui.chat.NOTICE_MARK)) return ""
+        return notificationText(text).take(REACTION_QUOTE_MAX)
     }
 
     /** EDIT/DELETE reflected in an already-posted notification card. Reads the
@@ -1165,6 +1219,8 @@ class PeriodicSyncWorker @AssistedInject constructor(
             // Re-publish Commit/Welcome envelopes that were queued while the
             // foreground service was not running (app killed, force-stopped).
             repository.replayOutbox()
+            // Chats left unopened still rotate their keys.
+            repository.maintainAllChatKeys()
             Result.success()
         } catch (_: Exception) {
             // WorkManager will retry with exponential backoff

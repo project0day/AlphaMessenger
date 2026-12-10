@@ -201,7 +201,7 @@ class ChatListViewModel @Inject constructor(
 
     fun leaveGroup(chatId: String, channel: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
-            com.alphamessenger.ui.contacts.leaveGroupChat(repository, strings, chatId, isGroup = true, isChannel = channel)
+            com.alphamessenger.ui.contacts.leaveGroupChat(repository, chatId)
             loadChats()
         }
     }
@@ -340,7 +340,13 @@ class ChatListViewModel @Inject constructor(
      */
     fun openChat(chatId: String, open: () -> Unit) {
         if (opening != null) return
-        if (com.alphamessenger.ui.chat.ConversationSnapshotCache.get(chatId) != null) { open(); return }
+        // Unread rows arrived after the last visit, so its snapshot lacks them: showing it
+        // first lets the fresh rows land under the composer and the list jump to them.
+        val st = _uiState.value
+        val unread = (st.chats.firstOrNull { it.id == chatId } ?: st.groups.firstOrNull { it.id == chatId })
+            ?.unreadCount?.let { it > 0u } == true
+        if (unread) com.alphamessenger.ui.chat.ConversationSnapshotCache.clear(chatId)
+        else if (com.alphamessenger.ui.chat.ConversationSnapshotCache.get(chatId) != null) { open(); return }
         opening = chatId
         val rows = viewModelScope.async(Dispatchers.IO) {
             runCatching { repository.getMessages(chatId, com.alphamessenger.ui.chat.ChatOpenPrefetch.PAGE, 0u) }.getOrNull()
@@ -515,8 +521,12 @@ class ChatListViewModel @Inject constructor(
             val bannedText = strings.get(R.string.ban_list_line)
             val groupsShown = groupChats.map { c ->
                 val gone = repository.chatBan(c.id)
-                if (gone == null) {
-                    // A group event (left, banned): worded in this phone's language.
+                val update = if (c.lastMessageKind == "group_update") com.alphamessenger.ui.chat.parseGroupUpdate(c.lastMessagePreview) else null
+                if (gone == null && update != null) {
+                    // The group's newest change, worded as its history shows it ("You" included).
+                    c.copy(lastMessagePreview = com.alphamessenger.ui.chat.groupUpdateText(update, strings), lastMessageKind = "", lastMessageOutgoing = false)
+                } else if (gone == null) {
+                    // A group event from an older app (left, banned): worded in this phone's language.
                     val at = c.lastMessagePreview.indexOf(com.alphamessenger.ui.chat.NOTICE_MARK)
                     val worded = if (at < 0) null else com.alphamessenger.ui.chat.noticeText(c.lastMessagePreview.substring(at), strings)
                     if (worded == null) c else c.copy(lastMessagePreview = worded, lastMessageKind = "")
@@ -1025,14 +1035,6 @@ class ChatListViewModel @Inject constructor(
                 runCatching { repository.deleteChat(chat.id) }
                 loadChats()
                 return@launch
-            }
-            if (chat.chatType == "group") {
-                val me = runCatching { repository.getIdentityInfo().npub }.getOrNull().orEmpty()
-                val myName = runCatching { repository.getMyProfile()?.displayName }.getOrNull().orEmpty()
-                val shown = myName.ifBlank { strings.get(R.string.participant_fallback) }
-                // Visible notice in a group (never in a channel's feed); the core
-                // itself tells the owner we leave.
-                if (!repository.channelCfg(chat.id).on) runCatching { repository.sendText(chat.id, com.alphamessenger.ui.chat.buildLeaveNotice(shown)) }
             }
             runCatching { repository.leaveChat(chat.id) }
             // The leaver's own copy of the group closes & is removed.

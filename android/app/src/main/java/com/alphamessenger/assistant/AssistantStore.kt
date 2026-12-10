@@ -148,6 +148,44 @@ object AssistantStore {
         prefs?.edit()?.clear()?.also(fill)?.commit()
     }
 
+    /** Every profile with its key and memory, and the search key: the plain text of an export file. */
+    fun exportJson(): String {
+        val list = _profiles.value.map { p ->
+            p.toJson().put("key", apiKey(p.id))
+                .put("memory", JSONArray(memoryOf(p.id).map { JSONObject().put("t", it.text).put("at", it.at) }))
+        }
+        return JSONObject().put("v", 1).put("profiles", JSONArray(list)).put("search_key", searchKey()).toString()
+    }
+
+    /**
+     * Adds the profiles of an export file; one with the same id is replaced, so a
+     * council keeps its members. Returns how many came in; null when the text is not one.
+     */
+    fun importJson(text: String): Int? {
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        val arr = root.optJSONArray("profiles") ?: return null
+        val incoming = (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { o -> profileOf(o)?.let { it to o } } }
+        if (incoming.isEmpty()) return 0
+        val ids = incoming.map { it.first.id }.toSet()
+        val list = _profiles.value.filterNot { it.id in ids } + incoming.map { it.first }
+        prefs?.edit()?.apply {
+            putString(K_PROFILES, JSONArray(list.map { it.toJson() }).toString())
+            incoming.forEach { (p, o) ->
+                o.optString("key").takeIf { it.isNotBlank() }?.let { putString("key:${p.id}", it) }
+            }
+            root.optString("search_key").takeIf { it.isNotBlank() && searchKey().isBlank() }?.let { putString("search_key", it) }
+        }?.commit()
+        _profiles.value = list
+        incoming.forEach { (p, o) ->
+            val facts = o.optJSONArray("memory")?.let { a ->
+                (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { MemoryFact(it.optString("t"), it.optLong("at")) } }
+                    .filter { it.text.isNotBlank() }.take(MEMORY_MAX)
+            }.orEmpty()
+            if (facts.isNotEmpty()) putMemory(p.id, facts)
+        }
+        return incoming.size
+    }
+
     fun profile(id: String): AssistantProfile? = _profiles.value.firstOrNull { it.id == id }
     fun profileOfChat(chatId: String): AssistantProfile? =
         // A past conversation is "<profile chat>~<id>".

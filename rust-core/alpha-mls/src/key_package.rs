@@ -9,7 +9,6 @@ use openmls_traits::storage::StorageProvider as _;
 use openmls_traits::types::Ciphersuite;
 use tls_codec::Serialize as TlsSerialize;
 
-use crate::credential::DEFAULT_CIPHERSUITE;
 use crate::error::MlsError;
 
 /// Wrapper around an OpenMLS [`KeyPackageBundle`].
@@ -32,12 +31,13 @@ impl AlphaKeyPackage {
     /// The returned `AlphaKeyPackage` can be serialized and sent to the
     /// delivery service for distribution to other group members.
     pub fn generate(
+        ciphersuite: Ciphersuite,
         provider: &impl OpenMlsProvider,
         signer: &SignatureKeyPair,
         credential: CredentialWithKey,
     ) -> Result<Self, MlsError> {
         let bundle = KeyPackage::builder()
-            .build(DEFAULT_CIPHERSUITE, provider, signer, credential)
+            .build(ciphersuite, provider, signer, credential)
             .map_err(|e| MlsError::Other(format!("KeyPackage generation failed: {e:?}")))?;
         Ok(Self { bundle })
     }
@@ -45,6 +45,7 @@ impl AlphaKeyPackage {
     /// A key package kept after use: one phone of ours joins every chat with
     /// it while it is being linked (a one-time package per chat would be needed otherwise).
     pub fn generate_last_resort(
+        ciphersuite: Ciphersuite,
         provider: &impl OpenMlsProvider,
         signer: &SignatureKeyPair,
         credential: CredentialWithKey,
@@ -53,7 +54,7 @@ impl AlphaKeyPackage {
             .mark_as_last_resort()
             // The leaf must say it understands the extension it carries.
             .leaf_node_capabilities(Capabilities::builder().extensions(vec![ExtensionType::LastResort]).build())
-            .build(DEFAULT_CIPHERSUITE, provider, signer, credential)
+            .build(ciphersuite, provider, signer, credential)
             .map_err(|e| MlsError::Other(format!("KeyPackage generation failed: {e:?}")))?;
         Ok(Self { bundle })
     }

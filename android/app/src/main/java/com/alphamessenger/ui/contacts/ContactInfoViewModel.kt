@@ -82,6 +82,8 @@ data class ContactInfoUiState(
     val isMuted: Boolean = false,
     /** A 1:1 whose safety number was compared and marked (for the number that holds now). */
     val isVerified: Boolean = false,
+    /** A direct chat whose keys are post-quantum (hybrid suite). */
+    val isPostQuantum: Boolean = false,
  // Shared media, categorised, newest-first.
     val sharedMediaCount: Int = 0,
     val sharedMedia: List<com.alphamessenger.ui.chat.MessageUi> = emptyList(),  // photos + videos
@@ -267,7 +269,6 @@ class ContactInfoViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val err = runCatching { repository.setGroupPermissions(chatId, write, invite, edit) }
                 .fold(onSuccess = { null }, onFailure = { it.message ?: strings.get(R.string.error_generic) })
-            if (err == null) runCatching { repository.logGroupEvent(chatId, "perms", "", "") }
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 onResult(if (err == null) strings.get(R.string.group_perms_updated) else strings.get(R.string.error_failed_reason, err))
             }
@@ -317,7 +318,6 @@ class ContactInfoViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(groupCfg = cfg)
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { repository.setChannelCfg(chatId, cfg) }
-                .onSuccess { runCatching { repository.logGroupEvent(chatId, "perms", "", "") } }
                 .onFailure { _uiState.value = _uiState.value.copy(groupCfg = before) }
         }
     }
@@ -327,7 +327,6 @@ class ContactInfoViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(channel = cfg)
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { repository.setChannelCfg(chatId, cfg) }
-                .onSuccess { runCatching { repository.logGroupEvent(chatId, "perms", "", "") } }
                 .onFailure { _uiState.value = _uiState.value.copy(channel = before) }
         }
     }
@@ -339,8 +338,7 @@ class ContactInfoViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val err = runCatching { repository.setGroupReactions(chatId, policy) }
                 .fold(onSuccess = { null }, onFailure = { it.message ?: strings.get(R.string.error_generic) })
-            if (err == null) runCatching { repository.logGroupEvent(chatId, "perms", "", "") }
-            else _uiState.value = _uiState.value.copy(reactionPolicy = before)
+            if (err != null) _uiState.value = _uiState.value.copy(reactionPolicy = before)
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 if (err != null) onResult(strings.get(R.string.error_failed_reason, err))
             }
@@ -399,9 +397,6 @@ class ContactInfoViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val err = runCatching { repository.setGroupClosed(chatId, until) }
                 .fold(onSuccess = { null }, onFailure = { it.message ?: strings.get(R.string.error_generic) })
-            if (err == null) {
-                runCatching { repository.logGroupEvent(chatId, if (until > 0) "closed" else "opened", "", "") }
-            }
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 onResult(if (err == null) (if (until > 0) strings.get(R.string.close_chat_done) else strings.get(R.string.open_chat_done)) else strings.get(R.string.error_failed_reason, err))
             }
@@ -411,10 +406,8 @@ class ContactInfoViewModel @Inject constructor(
 
     /** G-7: accept a pending join request (adds the member). */
     fun acceptJoin(npub: String, onResult: (String) -> Unit = {}) {
-        val reqName = _uiState.value.pendingJoins.firstOrNull { it.npub == npub }?.name ?: ""
         viewModelScope.launch(Dispatchers.IO) {
             val err = repository.acceptJoinRequest(chatId, npub)
-            if (err == null) runCatching { repository.logGroupEvent(chatId, "join", npub, reqName) }
             _uiState.value = _uiState.value.copy(pendingJoins = freshPendingJoins(_uiState.value.members))
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 onResult(if (err == null) strings.get(R.string.member_added) else strings.get(R.string.error_failed_reason, err))
@@ -454,47 +447,28 @@ class ContactInfoViewModel @Inject constructor(
         if (st.isGroup || st.chatId.isBlank()) return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val v = verifiedNow(st.chatId)
-            if (v != _uiState.value.isVerified) _uiState.value = _uiState.value.copy(isVerified = v)
+            val pq = repository.isPostQuantum(st.chatId)
+            _uiState.value = _uiState.value.copy(isVerified = v, isPostQuantum = pq)
         }
     }
 
-    /** Ban a member (G-2): MLS Remove+Commit evicts them cryptographically, plus
-     *  a local ban record (so they show in "Blocked" and can't be re-added
-     *  locally until expiry). [untilMs] <= 0 = permanent. */
-    fun banMember(member: PeerRow, untilMs: Long, reason: String = "") {
+    /** Ban a member: the core removes them, tells them the reason and keeps the
+     *  ban in every member's list, so nobody adds them back until it is lifted. */
+    fun banMember(member: PeerRow, reason: String = "") {
         if (member.leafIndex < 0 || member.isSelf) return
         viewModelScope.launch(Dispatchers.IO) {
-            // 1. Announce the ban in the group BEFORE removing — the member is
-            //    still in the group at this epoch, so they receive this notice
-            //    (and keep it, since their chat history is preserved on removal).
-            val banName = member.displayName.ifBlank { strings.get(R.string.chat_member_fallback) }
-            val notice = com.alphamessenger.ui.chat.buildBanNotice(banName, reason)
-            // A channel's feed carries posts only: its moderation stays in the
-            // admins' "Recent actions".
-            if (_uiState.value.channel == null) runCatching { repository.sendText(chatId, notice) }
-            // 2. The core drops their role, tells them the reason and removes them;
-            //    their phone keeps nothing of the chat.
+            // The core records the ban in the group's history, drops their role,
+            // tells them the reason and removes them.
             repository.banMember(chatId, member.npub, member.leafIndex, reason.trim())
-            // 4. Record the ban locally (avatar + reason for the blocklist UI).
-            if (member.npub.isNotBlank()) {
-                moderation.addBan(
-                    chatId, member.npub, member.displayName, untilMs,
-                    member.avatarPath, reason.trim(),
-                )
-            }
-            // G-9: audit log.
-            runCatching { repository.logGroupEvent(chatId, "ban", member.npub, member.displayName) }
             loadChatInfo()
         }
     }
 
     fun unbanMember(npub: String) {
-        val name = _uiState.value.bans.firstOrNull { it.npub == npub }?.name ?: ""
-        moderation.removeBan(chatId, npub)
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { repository.logGroupEvent(chatId, "unban", npub, name) }
+            repository.unbanMember(chatId, npub)
+            loadChatInfo()
         }
-        loadChatInfo()
     }
 
     /** Invite a member by npub (G-6). Blocks banned users until unbanned.
@@ -504,21 +478,18 @@ class ContactInfoViewModel @Inject constructor(
         val target = npub.trim()
         viewModelScope.launch(Dispatchers.IO) {
             var success = false
-            val msg = if (moderation.isBanned(chatId, target)) {
-                strings.get(R.string.invite_user_banned)
-            } else {
-                runCatching { repository.addMemberByNpub(chatId, target) }
-                    .fold(
-                        onSuccess = { success = true; strings.get(R.string.chat_invite_sent) },
-                        onFailure = { e ->
-                            val m = e.message ?: strings.get(R.string.error_generic)
-                            if (e.isGroupFull()) strings.get(R.string.group_full, com.alphamessenger.util.MAX_GROUP_MEMBERS)
-                            else if (m.contains("no KeyPackage", true) || m.contains("keypackage", true))
-                                strings.get(R.string.invite_no_keys)
-                            else strings.get(R.string.chat_error_invite, m)
-                        },
-                    )
-            }
+            val msg = runCatching { repository.addMemberByNpub(chatId, target) }
+                .fold(
+                    onSuccess = { success = true; strings.get(R.string.chat_invite_sent) },
+                    onFailure = { e ->
+                        val m = e.message ?: strings.get(R.string.error_generic)
+                        if (m.contains("banned", true)) strings.get(R.string.invite_user_banned)
+                        else if (e.isGroupFull()) strings.get(R.string.group_full, com.alphamessenger.util.MAX_GROUP_MEMBERS)
+                        else if (m.contains("no KeyPackage", true) || m.contains("keypackage", true))
+                            strings.get(R.string.invite_no_keys)
+                        else strings.get(R.string.chat_error_invite, m)
+                    },
+                )
             loadChatInfo()
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(success, msg) }
         }
@@ -544,7 +515,6 @@ class ContactInfoViewModel @Inject constructor(
             val failed = mutableListOf<String>()
             for (n in npubs) {
                 if (full) { failed += n.take(12); continue }
-                if (moderation.isBanned(chatId, n)) { failed += n.take(12); continue }
                 runCatching { repository.addMemberByNpub(chatId, n) }
                     .onSuccess { added++ }
                     .onFailure { e -> if (e.isGroupFull()) full = true; failed += n.take(12) }
@@ -576,7 +546,6 @@ class ContactInfoViewModel @Inject constructor(
                     },
                     onFailure = { strings.get(R.string.role_change_failed, it.message ?: strings.get(R.string.error_generic)) },
                 )
-            runCatching { repository.logGroupEvent(chatId, "role_$role", member.npub, member.displayName) }
             loadChatInfo()
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(msg) }
         }
@@ -589,7 +558,6 @@ class ContactInfoViewModel @Inject constructor(
             val msg = runCatching { repository.setMemberMute(chatId, member.npub, untilTs) }
                 .fold(onSuccess = { if (untilTs > 0) strings.get(R.string.member_muted) else strings.get(R.string.member_unmuted) },
                     onFailure = { strings.get(R.string.error_failed_reason, it.message ?: strings.get(R.string.error_generic)) })
-            runCatching { repository.logGroupEvent(chatId, if (untilTs > 0) "mute" else "unmute", member.npub, member.displayName) }
             loadChatInfo()
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(msg) }
         }
@@ -607,7 +575,6 @@ class ContactInfoViewModel @Inject constructor(
                     onSuccess = { strings.get(R.string.ownership_transferred) },
                     onFailure = { strings.get(R.string.ownership_transfer_failed, it.message ?: strings.get(R.string.error_generic)) },
                 )
-            runCatching { repository.logGroupEvent(chatId, "role_owner", member.npub, member.displayName) }
             loadChatInfo()
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(msg) }
         }
@@ -905,9 +872,7 @@ class ContactInfoViewModel @Inject constructor(
                             else it
                         }
                     else members,
-                    // Only show ACTIVE bans — expired temporary bans drop off
-                    // the blocklist automatically (the user can be re-added).
-                    bans = if (isGroup) moderation.bans(chatId).filter { it.isActive() } else emptyList(),
+                    bans = if (isGroup) repository.groupBans(chatId) else emptyList(),
                     // G-7: pending join requests (minus those already in the group),
                     // shown only to owner/admin in the "Requests" tab.
                     pendingJoins = if (isGroup) freshPendingJoins(members) else emptyList(),
@@ -924,6 +889,7 @@ class ContactInfoViewModel @Inject constructor(
                     else emptyList(),
                     isMuted = chat.mutedUntil > 0u,
                     isVerified = !isGroup && verifiedNow(chatId),
+                    isPostQuantum = !isGroup && repository.isPostQuantum(chatId),
                 )
                 // Shared media and presence have their own readers: what they show stays.
                 val shown = withSecret(built)
@@ -968,6 +934,12 @@ class ContactInfoViewModel @Inject constructor(
             runCatching { repository.presenceTick() }
             repository.presenceChanged.collect { read() }
         }
+    }
+
+    suspend fun muteExceptions() = repository.muteExceptions(chatId)
+
+    fun setMuteExceptions(mentions: Boolean, replies: Boolean) {
+        viewModelScope.launch { repository.setMuteExceptions(chatId, mentions, replies) }
     }
 
     fun toggleMute() {
@@ -1015,7 +987,7 @@ class ContactInfoViewModel @Inject constructor(
 
     fun leaveChat(onDone: () -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
-            leaveGroupChat(repository, strings, chatId, _uiState.value.isGroup, _uiState.value.channel != null)
+            leaveGroupChat(repository, chatId)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onDone() }
         }
     }
@@ -1037,20 +1009,12 @@ class ContactInfoViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             if (member.npub.isNotBlank()) {
                 runCatching { repository.transferOwnership(chatId, member.npub) }
-                runCatching { repository.logGroupEvent(chatId, "role_owner", member.npub, member.displayName) }
                 // Let the ownership transfer propagate to relays + be processed by
                 // the new owner BEFORE we send our leave commit (which advances the
                 // MLS epoch and would otherwise make the transfer undecryptable if
                 // the recipient happened to process the commit first).
                 kotlinx.coroutines.delay(3500)
             }
-            val me = runCatching { repository.getIdentityInfo().npub }.getOrNull().orEmpty()
-            val myName = runCatching { repository.getMyProfile()?.displayName }.getOrNull().orEmpty()
-            // A hidden owner's name never goes into the chat; nor a line into a channel's feed.
-            if (!_uiState.value.ownerHidden && _uiState.value.channel == null) {
-                runCatching { repository.sendText(chatId, com.alphamessenger.ui.chat.buildLeaveNotice(myName.ifBlank { strings.get(R.string.role_owner) })) }
-            }
-            runCatching { repository.logGroupEvent(chatId, "leave", me, myName) }
             runCatching { repository.leaveChat(chatId) }
             runCatching { repository.deleteChat(chatId) }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onDone() }

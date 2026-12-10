@@ -386,7 +386,7 @@ fun ChatListScreen(
     }
     val dockTabs = listOf(
         DockTab(ChatListViewModel.BottomTab.CHATS, AlphaIcons.Outlined.ChatBubbleOutline, stringResource(R.string.tab_chats),
-            uiState.chats.count { it.archivedAt == 0uL && (it.unreadCount > 0u || it.unreadOverride) }),
+            (uiState.chats + chatsTabExtras(uiState.groups, uiState.channelIds)).count { it.archivedAt == 0uL && (it.unreadCount > 0u || it.unreadOverride) }),
         DockTab(ChatListViewModel.BottomTab.GROUPS, AlphaIcons.Outlined.Group, stringResource(R.string.tab_groups),
             uiState.groups.count { it.id !in uiState.channelIds && it.archivedAt == 0uL && (it.unreadCount > 0u || it.unreadOverride) }),
         DockTab(ChatListViewModel.BottomTab.CHANNELS, AlphaIcons.Outlined.Campaign, stringResource(R.string.tab_channels),
@@ -394,7 +394,11 @@ fun ChatListScreen(
         DockTab(ChatListViewModel.BottomTab.STORIES, AlphaIcons.Outlined.AutoStories, stringResource(R.string.tab_stories),
             storiesState.authors.count { it.unseen }),
         DockTab(ChatListViewModel.BottomTab.CALLS, AlphaIcons.Outlined.Phone, stringResource(R.string.tab_calls), unseenMissed),
-    )
+    ).filter { TabDockPrefs.shows(it.key) }
+    // A tab taken off the dock while open: back to Chats.
+    LaunchedEffect(TabDockPrefs.hiddenTabs) {
+        if (!TabDockPrefs.shows(uiState.selectedTab)) viewModel.selectTab(ChatListViewModel.BottomTab.CHATS)
+    }
     val dockAction = when (uiState.selectedTab) {
         ChatListViewModel.BottomTab.CHATS -> DockAction(AlphaIcons.Outlined.Edit, stringResource(R.string.common_create)) { fabSheet = true }
         ChatListViewModel.BottomTab.GROUPS -> DockAction(AlphaIcons.Outlined.GroupAdd, stringResource(R.string.menu_new_group)) { newGroupSheet = true }
@@ -574,7 +578,7 @@ fun ChatListScreen(
         ChatFolders.load(folderCtx)
         val filed = ChatFolders.filed()
         // A search still finds a filed chat from "All".
-        val allChatsActive = uiState.chats
+        val allChatsActive = uiState.chats.withTabExtras(chatsTabExtras(uiState.groups, uiState.channelIds))
             .filter { it.archivedAt == 0uL && (uiState.searchQuery.isNotBlank() || it.id !in filed) }
             .filterByQuery(uiState.searchQuery, uiState.peerByChat)
         val openFolder = ChatFolders.folders.firstOrNull { it.id == ChatFolders.selected }
@@ -594,17 +598,19 @@ fun ChatListScreen(
             .filter { it.archivedAt == 0uL && it.id in uiState.channelIds }
             .filterByQuery(uiState.searchQuery, uiState.peerByChat)
         // Dock tap → the pager follows; a swipe that settles → the dock follows.
-        val tabs = remember { ChatListViewModel.BottomTab.entries }
+        val tabs = remember(TabDockPrefs.hiddenTabs) { ChatListViewModel.BottomTab.entries.filter { TabDockPrefs.shows(it) } }
+        val tabsNow = androidx.compose.runtime.rememberUpdatedState(tabs)
         val tabPager = androidx.compose.foundation.pager.rememberPagerState(
-            initialPage = tabs.indexOf(uiState.selectedTab),
+            initialPage = tabs.indexOf(uiState.selectedTab).coerceAtLeast(0),
         ) { tabs.size }
-        LaunchedEffect(uiState.selectedTab) {
+        LaunchedEffect(uiState.selectedTab, tabs) {
             val target = tabs.indexOf(uiState.selectedTab)
-            if (tabPager.currentPage != target) tabPager.animateScrollToPage(target)
+            if (target >= 0 && tabPager.currentPage != target) tabPager.animateScrollToPage(target)
         }
         LaunchedEffect(tabPager) {
             androidx.compose.runtime.snapshotFlow { tabPager.settledPage }.collect { page ->
-                if (tabs[page] != uiState.selectedTab) viewModel.selectTab(tabs[page])
+                val tab = tabsNow.value.getOrNull(page) ?: return@collect
+                if (tab != uiState.selectedTab) viewModel.selectTab(tab)
             }
         }
 
@@ -659,8 +665,11 @@ fun ChatListScreen(
                             }
                             if (uiState.requests.isNotEmpty()) RequestsBanner(uiState.requests, uiState.peerByChat, colors) { requestsOpen = true }
                         }
-                    }) else if (pageTab == ChatListViewModel.BottomTab.CHANNELS && !com.alphamessenger.ui.feed.FeedStore.hidden) ({
-                        com.alphamessenger.ui.feed.AlphaFeedRow(colors) { feedOpen = true }
+                    }) else if (pageTab == ChatListViewModel.BottomTab.CHANNELS) ({
+                        androidx.compose.foundation.layout.Column {
+                            ChannelsBetaNote()
+                            if (!com.alphamessenger.ui.feed.FeedStore.hidden) com.alphamessenger.ui.feed.AlphaFeedRow(colors) { feedOpen = true }
+                        }
                     }) else null,
                 ) {
                 Body(
@@ -673,6 +682,7 @@ fun ChatListScreen(
                     onChatClick = openChat,
                     onLongClick = onRowLongClick,
                     shareSelectedIds = if (shareActive) shareSelected.toSet() else selected,
+                    channelIds = uiState.channelIds,
                     // While picking recipients the avatar is part of the row, not an entry
                     // into the contact card.
                     onAvatarClick = {
@@ -734,6 +744,7 @@ fun ChatListScreen(
                         colors = colors,
                         peer = uiState.peerByChat[c.id],
                         highlight = uiState.searchQuery.trim(),
+                        isChannel = c.id in uiState.channelIds,
                     )
                 },
                 onOpen = { m ->
@@ -861,6 +872,7 @@ fun ChatListScreen(
         val archived = (uiState.chats + uiState.groups).filter { it.archivedAt > 0uL }
         ArchiveSheet(
             chats = archived,
+            channelIds = uiState.channelIds,
             peerByChat = uiState.peerByChat,
             colors = colors,
             onDismiss = { archiveOpen = false },
@@ -1597,6 +1609,8 @@ private fun Body(
     shareSelectedIds: Set<String> = emptySet(),
     // Calls tab selection state.
     callSelectedIds: Set<String> = emptySet(),
+    /** Chats that are channels: their placeholder avatar broadcasts. */
+    channelIds: Set<String> = emptySet(),
     onCallSelectionChange: (Set<String>) -> Unit = {},
 ) {
     when (tab) {
@@ -1616,6 +1630,7 @@ private fun Body(
             profileTickByChat = profileTickByChat,
             draftByChat = draftByChat,
             selectedIds = shareSelectedIds,
+            channelIds = channelIds,
         )
         ChatListViewModel.BottomTab.GROUPS -> ConversationList(
             modifier = modifier,
@@ -1630,6 +1645,7 @@ private fun Body(
             presenceByChat = presenceByChat,
             draftByChat = draftByChat,
             selectedIds = shareSelectedIds,
+            channelIds = channelIds,
         )
         ChatListViewModel.BottomTab.CHANNELS -> ConversationList(
             modifier = modifier,
@@ -1644,6 +1660,7 @@ private fun Body(
             presenceByChat = presenceByChat,
             draftByChat = draftByChat,
             selectedIds = shareSelectedIds,
+            channelIds = channelIds,
         )
         ChatListViewModel.BottomTab.STORIES -> Unit // drawn by StoriesTab above
         ChatListViewModel.BottomTab.CALLS -> com.alphamessenger.calls.ui.CallsHistoryTab(
@@ -1675,6 +1692,7 @@ private fun ConversationList(
     draftByChat: Map<String, String> = emptyMap(),
     /** Checked rows (Share recipient selection). */
     selectedIds: Set<String> = emptySet(),
+    channelIds: Set<String> = emptySet(),
 ) {
     val requestsBanner = LocalRequestsBanner.current
     if (items.isEmpty()) {
@@ -1713,6 +1731,7 @@ private fun ConversationList(
                 profileTick = profileTickByChat[chat.id] ?: 0,
                 draft = draftByChat[chat.id],
                 selected = chat.id in selectedIds,
+                isChannel = chat.id in channelIds,
                 modifier = Modifier.animateItemPlacement(),
             )
         }
@@ -1921,6 +1940,7 @@ private fun RequestsSheet(
                         onLongClick = { onChatClick(chat.id) },
                         colors = colors,
                         peer = peerByChat[chat.id],
+                        isChannel = chat.id in channelIds,
                     )
                 }
             }
@@ -1962,6 +1982,8 @@ private fun ConversationRow(
     selected: Boolean = false,
     /** The search query: its words are marked in the name. */
     highlight: String? = null,
+    /** A channel: its placeholder avatar broadcasts instead of a flock. */
+    isChannel: Boolean = false,
     /** Modifier for the row container (used by animateItemPlacement). */
     modifier: Modifier = Modifier,
 ) {
@@ -1999,7 +2021,11 @@ private fun ConversationRow(
  // unsent draft does.
     val isActive = !presence.isNullOrBlank()
     val isDraft = !isActive && !draft.isNullOrBlank()
-    val previewIcon = if (isActive || isDraft) null else previewIconFor(chat)
+    // Someone reacted to my last message and I have not seen it: the line says so.
+    val reacted = chat.unreadReactions > 0u && chat.unreadReactionEmoji.isNotBlank()
+    val mentioned = chat.unreadMentions > 0u
+    val reactionLine = !isActive && !isDraft && reacted && chat.lastMessageOutgoing
+    val previewIcon = if (isActive || isDraft || reactionLine) null else previewIconFor(chat)
     val draftPrefix = stringResource(R.string.draft_prefix)
     val previewText: androidx.compose.ui.text.AnnotatedString = when {
         isActive -> androidx.compose.ui.text.AnnotatedString(presence!!)
@@ -2009,6 +2035,7 @@ private fun ConversationRow(
             pop()
             append(draft!!.replace("\n", " ").trim())
         }
+        reactionLine -> androidx.compose.ui.text.AnnotatedString(stringResource(R.string.chatlist_reaction_preview, chat.unreadReactionEmoji))
         else -> androidx.compose.ui.text.AnnotatedString(previewTextFor(chat))
     }
 
@@ -2055,7 +2082,7 @@ private fun ConversationRow(
                         // Initial is the base layer (fallback while Coil loads / on
                         // failure); the avatar fades in over it once decoded.
                         // A group or channel without a picture: the ghost placeholder.
-                        if (chat.chatType == "group") com.alphamessenger.ui.components.GroupAvatarPlaceholder(Modifier.matchParentSize())
+                        if (chat.chatType == "group") com.alphamessenger.ui.components.GroupAvatarPlaceholder(chat.id, isChannel, Modifier.matchParentSize())
                         else Text(
                             initial,
                             color = Color.White,
@@ -2172,7 +2199,7 @@ private fun ConversationRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
  // classic status ticks for our own last message (clock /
                 // ✓ / ✓✓). Hidden while a live typing/recording preview shows.
-                val outStatus = if (!isActive && !isDraft && chat.lastMessageOutgoing) chat.lastMessageStatus else ""
+                val outStatus = if (!isActive && !isDraft && !reactionLine && chat.lastMessageOutgoing) chat.lastMessageStatus else ""
                 // The same mark and read colour as in the bubbles.
                 com.alphamessenger.ui.chat.bubbles.tickStateOf(outStatus)?.let { state ->
                     com.alphamessenger.ui.chat.bubbles.TickMark(
@@ -2197,7 +2224,7 @@ private fun ConversationRow(
                 }
                 Text(
                     text = previewText,
-                    color = if (isActive) colors.accent else colors.textSecondary,
+                    color = if (isActive || reactionLine) colors.accent else colors.textSecondary,
                     fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2249,6 +2276,14 @@ private fun ConversationRow(
                             modifier = Modifier.size(12.dp),
                         )
                     }
+                    if (hasUnread || reacted || mentioned) Spacer(Modifier.width(6.dp))
+                }
+                if (mentioned) {
+                    MentionBadge(muted = muted, colors = colors)
+                    if (hasUnread || reacted) Spacer(Modifier.width(6.dp))
+                }
+                if (reacted) {
+                    ReactionBadge(muted = muted, colors = colors)
                     if (hasUnread) Spacer(Modifier.width(6.dp))
                 }
                 if (hasUnread) {
@@ -2257,7 +2292,7 @@ private fun ConversationRow(
                         muted = muted,
                         colors = colors,
                     )
-                } else {
+                } else if (!reacted && !mentioned) {
                     Spacer(Modifier.height(18.dp))
                 }
             }
@@ -2268,6 +2303,39 @@ private fun ConversationRow(
         color = colors.alphaBorder,
         modifier = Modifier.padding(start = 80.dp),
     )
+}
+
+/** A message calling on me is unread. */
+@Composable
+private fun MentionBadge(muted: Boolean, colors: AlphaColorScheme) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(if (muted) colors.textMuted else colors.accent),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(AlphaIcons.Outlined.At, contentDescription = null, tint = colors.bgPrimary, modifier = Modifier.size(14.dp))
+    }
+}
+
+/** Someone reacted to my message and I have not seen it yet. */
+@Composable
+private fun ReactionBadge(muted: Boolean, colors: AlphaColorScheme) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(if (muted) colors.textMuted else colors.danger),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            AlphaIcons.Filled.Favorite,
+            contentDescription = stringResource(R.string.notif_reactions_title),
+            tint = Color.White,
+            modifier = Modifier.size(12.dp),
+        )
+    }
 }
 
 @Composable
@@ -3107,6 +3175,7 @@ private fun MuteDurationSheet(
 @Composable
 private fun ArchiveSheet(
     chats: List<ChatInfo>,
+    channelIds: Set<String>,
     peerByChat: Map<String, ChatPeerSnapshot>,
     colors: AlphaColorScheme,
     onDismiss: () -> Unit,
@@ -3156,6 +3225,7 @@ private fun ArchiveSheet(
                             onLongClick = { onLongClick(chat) },
                             colors = colors,
                             peer = peerByChat[chat.id],
+                            isChannel = chat.id in channelIds,
                         )
                     }
                 }
@@ -3163,255 +3233,6 @@ private fun ArchiveSheet(
         }
     }
 }
-
-// --- Avatar lightbox (tap on the chat row's avatar — classic preview) ---
-
-@Composable
-private fun AvatarPreviewDialog(
-    chat: ChatInfo,
-    colors: AlphaColorScheme,
-    onDismiss: () -> Unit,
-    onOpenChat: () -> Unit,
-    peer: com.alphamessenger.ui.chatlist.ChatPeerSnapshot? = null,
-) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val title = when {
-        // Saved messages: named in the app's language (the core stores one name).
-        chat.id == "saved_messages_local" -> stringResource(R.string.menu_saved)
-        com.alphamessenger.assistant.isAssistantChat(chat.id) -> com.alphamessenger.assistant.assistantNameOf(chat.id)
-            ?: chat.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.assistant_title)
-        peer?.displayName?.isNotBlank() == true -> peer.displayName
-        chat.name?.isNotBlank() == true -> chat.name!!
-        chat.chatType == "group" -> stringResource(R.string.group_chat)
-        else -> stringResource(R.string.private_chat)
-    }
-    val initial = com.alphamessenger.ui.components.avatarInitial(title)
-    val npub = peer?.npub.orEmpty()
-
-    // Peer avatar (direct) or group avatar (admin broadcast) wins over
-    // the gradient placeholder.
-    val previewAvatarPath: String = peer?.avatarPath?.takeIf { it.isNotBlank() } ?: chat.avatarPath
-    val previewBitmap = androidx.compose.runtime.remember(previewAvatarPath) {
-        if (previewAvatarPath.isBlank()) null
-        else runCatching {
-            val f = java.io.File(previewAvatarPath)
-            if (f.exists() && f.length() > 0L) {
-                com.alphamessenger.data.MediaVault.decodeFile(previewAvatarPath)?.asImageBitmap()
-            } else null
-        }.getOrNull()
-    }
-    var fullscreenOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnClickOutside = true,
-        ),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xCC000000))
-                .clickable(
-                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .padding(horizontal = 32.dp)
-                    // Swallow clicks here so tapping the avatar / npub box
-                    // doesn't bubble up to the outer Box's dismiss handler.
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
-            ) {
-                // Circular preview — the peer's real JPEG (full-fit, not
-                // crop) wins over the deterministic gradient placeholder.
-                val previewGrad = remember(chat.id) { com.alphamessenger.ui.chat.avatarGradientFor(chat.id) }
-                Box(
-                    modifier = Modifier
-                        .size(280.dp)
-                        .clip(CircleShape)
-                        .avatarBackdrop(
-                            androidx.compose.ui.graphics.Brush.linearGradient(
-                                listOf(previewGrad.first, previewGrad.second)
-                            )
-                        )
-                        .clickable(enabled = previewBitmap != null) { fullscreenOpen = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (previewBitmap != null) {
-                        androidx.compose.foundation.Image(
-                            bitmap = previewBitmap,
-                            contentDescription = null,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                            modifier = Modifier
-                                .matchParentSize()
-                                .clip(CircleShape),
-                        )
-                    } else if (chat.chatType == "group") {
-                        com.alphamessenger.ui.components.GroupAvatarPlaceholder(Modifier.matchParentSize())
-                    } else {
-                        Text(
-                            initial,
-                            color = Color.White,
-                            fontSize = 96.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
-                Text(
-                    title,
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-                if (chat.chatType == "group") {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        stringResource(R.string.group_mls),
-                        color = Color.White.copy(alpha = 0.7f),
-                        fontSize = 13.sp,
-                    )
-                } else if (chat.id != "saved_messages_local" && npub.isNotBlank()) {
-                    // --- npub + Copy button in a single horizontal row ---
-                    Spacer(Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        androidx.compose.foundation.text.selection.SelectionContainer(
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(
-                                text = npub,
-                                color = Color.White.copy(alpha = 0.92f),
-                                fontSize = 10.sp,
-                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                lineHeight = 14.sp,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.15f))
-                                .clickable {
-                                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                                        as android.content.ClipboardManager
-                                    cm.setPrimaryClip(
-                                        android.content.ClipData.newPlainText("npub", npub)
-                                    )
-                                    android.widget.Toast.makeText(
-                                        ctx, ctx.getString(R.string.npub_copied_toast), android.widget.Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = com.alphamessenger.ui.icons.AlphaIcons.Outlined.ContentCopy,
-                                contentDescription = stringResource(R.string.copy_npub_cd),
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-
-                // --- Bottom action buttons: rectangular rounded with icons ---
-                Spacer(Modifier.height(20.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    DialogActionButton(
-                        modifier = Modifier.weight(1f),
-                        icon = com.alphamessenger.ui.icons.AlphaIcons.Outlined.Close,
-                        label = stringResource(R.string.common_close),
-                        onClick = onDismiss,
-                        primary = false,
-                        accent = colors.accent,
-                    )
-                    DialogActionButton(
-                        modifier = Modifier.weight(1f),
-                        icon = com.alphamessenger.ui.icons.AlphaIcons.Outlined.Edit,
-                        label = stringResource(R.string.open_chat_label),
-                        onClick = onOpenChat,
-                        primary = true,
-                        accent = colors.accent,
-                    )
-                }
-            }
-        }
-    }
-
-    if (fullscreenOpen && previewAvatarPath.isNotBlank()) {
-        com.alphamessenger.ui.chat.media.MediaViewer(
-            collection = com.alphamessenger.ui.chat.media.MediaCollection.single(
-                com.alphamessenger.ui.chat.media.MediaItem.avatar(previewAvatarPath),
-            ),
-            onDismiss = { fullscreenOpen = false },
-            onDownload = {},
-        )
-    }
-}
-
-/** Rectangular rounded action button for the avatar dialog footer.
- *  Icon above label-ish: actually icon + label side by side, centered. */
-@Composable
-private fun DialogActionButton(
-    modifier: Modifier,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    primary: Boolean,
-    accent: Color,
-) {
-    val bg = if (primary) accent else Color.White.copy(alpha = 0.12f)
-    val fg = if (primary) Color.Black else Color.White
-    // Icon on top, centered label below — prevents label wrapping.
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp, horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = fg,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            label,
-            color = fg,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-    }
-}
-
-/** Tap-to-zoom + pan fullscreen photo viewer. Pinch to scale 1×-5×,
- *  drag to pan when zoomed. Back gesture / X closes. */
 
 /**
  * Strip above the list while an accepted Share waits for recipients.
@@ -3499,3 +3320,18 @@ private tailrec fun android.content.Context.findActivity(): android.app.Activity
     is android.content.ContextWrapper -> baseContext.findActivity()
     else -> null
 }
+
+/** Groups and channels whose tab is off the dock: they are listed with the chats. */
+private fun chatsTabExtras(groups: List<ChatInfo>, channelIds: Set<String>): List<ChatInfo> {
+    val groupsOff = !TabDockPrefs.shows(ChatListViewModel.BottomTab.GROUPS)
+    val channelsOff = !TabDockPrefs.shows(ChatListViewModel.BottomTab.CHANNELS)
+    if (!groupsOff && !channelsOff) return emptyList()
+    return groups.filter { if (it.id in channelIds) channelsOff else groupsOff }
+}
+
+/** The chats with [extras] merged in, in the list's order: pinned first, then the newest. */
+private fun List<ChatInfo>.withTabExtras(extras: List<ChatInfo>): List<ChatInfo> =
+    if (extras.isEmpty()) this
+    else (this + extras).sortedWith(
+        compareByDescending<ChatInfo> { it.pinnedAt > 0u }.thenByDescending { it.pinnedAt }.thenByDescending { it.lastMessageAt.ifBlank { it.createdAt } },
+    )

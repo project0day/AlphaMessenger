@@ -79,6 +79,9 @@ object TabDockPrefs {
     /** Thin lines between the rows of the lists (off: a cleaner, airier list). */
     var dividers by mutableStateOf(false)
         private set
+    /** Tabs taken off the dock (names of [ChatListViewModel.BottomTab]); Chats always stays. */
+    var hiddenTabs by mutableStateOf(emptySet<String>())
+        private set
     private var loaded = false
 
     fun load(ctx: Context) {
@@ -89,12 +92,21 @@ object TabDockPrefs {
         autoHide = p.getBoolean("dock_autohide", true)
         labels = p.getBoolean("dock_labels", true)
         dividers = p.getBoolean("list_dividers", false)
+        hiddenTabs = p.getStringSet("dock_hidden", emptySet()).orEmpty().toSet()
     }
 
     fun setTop(ctx: Context, v: Boolean) { top = v; save(ctx, "dock_top", v) }
     fun setAutoHide(ctx: Context, v: Boolean) { autoHide = v; save(ctx, "dock_autohide", v) }
     fun setLabels(ctx: Context, v: Boolean) { labels = v; save(ctx, "dock_labels", v) }
     fun setDividers(ctx: Context, v: Boolean) { dividers = v; save(ctx, "list_dividers", v) }
+
+    fun setTabShown(ctx: Context, tab: ChatListViewModel.BottomTab, shown: Boolean) {
+        if (tab == ChatListViewModel.BottomTab.CHATS) return
+        hiddenTabs = if (shown) hiddenTabs - tab.name else hiddenTabs + tab.name
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putStringSet("dock_hidden", hiddenTabs).apply()
+    }
+
+    fun shows(tab: ChatListViewModel.BottomTab) = tab.name !in hiddenTabs
 
     private fun save(ctx: Context, key: String, v: Boolean) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(key, v).apply()

@@ -1409,6 +1409,8 @@ impl CatchUpManager {
                 // Genuine re-add: clear the persistent "removed" flag so the
                 // read-only ban notice disappears and the composer returns.
                 let _ = KeyValueRepo::delete(&conn, &format!("removed_group:{}", chat_id));
+                // A ban that ended our membership is over too, or the chat keeps its ban screen.
+                let _ = KeyValueRepo::delete(&conn, &format!("banned:{}", chat_id));
 
                 // Mark the Welcome processed now that we have joined. The
                 // same gift-wrap lingers on relays with a randomized past

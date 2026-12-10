@@ -192,6 +192,11 @@ fn migrations() -> Vec<Migration> {
             description: "Index for rows that point at a message",
             sql: include_str!("migrations/036_reply_index.sql"),
         },
+        Migration {
+            version: 37,
+            description: "Group changes shown in the chat history",
+            sql: include_str!("migrations/037_group_updates.sql"),
+        },
     ]
 }
 

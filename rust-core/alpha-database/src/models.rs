@@ -73,6 +73,8 @@ pub enum MessageType {
     Media,
     Disappearing,
     ReadSignal,
+    /// A change to a group: a row of `group_updates` merged into the history.
+    GroupUpdate,
 }
 
 impl MessageType {
@@ -87,6 +89,7 @@ impl MessageType {
             MessageType::Media => "media",
             MessageType::Disappearing => "disappearing",
             MessageType::ReadSignal => "read_signal",
+            MessageType::GroupUpdate => "group_update",
         }
     }
 
@@ -101,6 +104,7 @@ impl MessageType {
             "media" => Ok(MessageType::Media),
             "disappearing" => Ok(MessageType::Disappearing),
             "read_signal" => Ok(MessageType::ReadSignal),
+            "group_update" => Ok(MessageType::GroupUpdate),
             other => Err(format!("invalid msg_type: '{other}'")),
         }
     }

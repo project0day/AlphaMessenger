@@ -384,6 +384,7 @@ fun ProfileContent(
             secret = secret,
             isBot = isBot,
             isGroup = groupSubtitle != null,
+            isChannel = group?.info?.channel == true,
             subtitleLead = if (group?.info?.faces.isNullOrEmpty()) null else ({ FacesStack(group!!.info!!.faces, colors, onInfo) }),
         )
         val isGroup = groupSubtitle != null
@@ -510,6 +511,7 @@ private fun ProfileHeader(
     secret: Boolean = false,
     isBot: Boolean = false,
     isGroup: Boolean = false,
+    isChannel: Boolean = false,
     /** Drawn before the subtitle on its line (a group's member faces). */
     subtitleLead: (@Composable () -> Unit)? = null,
 ) {
@@ -596,7 +598,7 @@ private fun ProfileHeader(
                     if (hasVideo) LoopingVideoAvatar(videoPath, 84.dp)
                 } else if (isGroup) {
                     // The same stand-in the chat list shows for a group without a photo.
-                    com.alphamessenger.ui.components.GroupAvatarPlaceholder(Modifier.matchParentSize())
+                    com.alphamessenger.ui.components.GroupAvatarPlaceholder(avatarSeed.ifBlank { displayName }, isChannel, Modifier.matchParentSize())
                 } else {
                     Text(
                         com.alphamessenger.ui.components.avatarInitial(displayName),

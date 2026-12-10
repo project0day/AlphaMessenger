@@ -203,7 +203,7 @@ internal fun MemberActionsHost(
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
-                    viewModel?.banMember(peer, 0L, banReason)
+                    viewModel?.banMember(peer, banReason)
                     banReason = ""
                     banTarget = null
                 }) { Text(stringResource(R.string.member_action_ban), color = Color(0xFFFF5A5A)) }

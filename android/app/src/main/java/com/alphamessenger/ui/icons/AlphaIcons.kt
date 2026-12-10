@@ -19,6 +19,7 @@ object AlphaIcons {
     object Outlined {
         val AccountCircle: ImageVector by lazy { tabler("AccountCircle", false, "M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" to false, "M12 10m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" to false, "M6.168 18.849a4 4 0 0 1 3.832 -2.849h4a4 4 0 0 1 3.834 2.855" to false) }
         val Add: ImageVector by lazy { tabler("Add", false, "M12 5l0 14" to false, "M5 12l14 0" to false) }
+        val At: ImageVector by lazy { tabler("At", false, "M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0" to false, "M16 12v1.5a2.5 2.5 0 0 0 5 0v-1.5a9 9 0 1 0 -5.5 8.28" to false) }
         val AddAPhoto: ImageVector by lazy { tabler("AddAPhoto", false, "M12 20h-7a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v3.5" to false, "M16 19h6" to false, "M19 16v6" to false, "M9 13a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" to false) }
         val AddCircleOutline: ImageVector by lazy { tabler("AddCircleOutline", false, "M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" to false, "M9 12h6" to false, "M12 9v6" to false) }
         val AddComment: ImageVector by lazy { tabler("AddComment", false, "M8 9h8" to false, "M8 13h6" to false, "M12.01 18.594l-4.01 2.406v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v5.5" to false, "M16 19h6" to false, "M19 16v6" to false) }
@@ -62,6 +63,7 @@ object AlphaIcons {
         val Dialpad: ImageVector by lazy { tabler("Dialpad", false, "M4 3h2a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z" to false, "M18 3h2a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z" to false, "M11 3h2a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z" to false, "M4 10h2a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z" to false, "M18 10h2a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z" to false, "M11 10h2a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z" to false, "M11 17h2a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z" to false) }
         val DoneAll: ImageVector by lazy { material("DoneAll", false, "M70-438q-12-12-11.5-28T71-494q12-11 28-11.5t28 11.5l142 142 14 14 14 14q12 12 11.5 28T296-268q-12 11-28 11.5T240-268L70-438Zm424 85 340-340q12-12 28-11.5t28 12.5q11 12 11.5 28T890-636L522-268q-12 12-28 12t-28-12L296-438q-11-11-11-27.5t11-28.5q12-12 28.5-12t28.5 12l141 141Zm169-282L522-494q-11 11-27.5 11T466-494q-12-12-12-28.5t12-28.5l141-141q11-11 27.5-11t28.5 11q12 12 12 28.5T663-635Z" to true) }
         val Download: ImageVector by lazy { tabler("Download", false, "M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" to false, "M7 11l5 5l5 -5" to false, "M12 4l0 12" to false) }
+        val Upload: ImageVector by lazy { tabler("Upload", false, "M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" to false, "M7 9l5 -5l5 5" to false, "M12 4l0 12" to false) }
         val Edit: ImageVector by lazy { tabler("Edit", false, "M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" to false, "M13.5 6.5l4 4" to false) }
         val Brush: ImageVector by lazy { tabler("Brush", false, "M3 21v-4a4 4 0 1 1 4 4h-4" to false, "M21 3a16 16 0 0 0 -12.8 10.2" to false, "M21 3a16 16 0 0 1 -10.2 12.8" to false, "M10.6 9a9 9 0 0 1 4.4 4.4" to false) }
         val Undo: ImageVector by lazy { tabler("Undo", false, "M9 14l-4 -4l4 -4" to false, "M5 10h11a4 4 0 1 1 0 8h-1" to false) }
@@ -141,6 +143,19 @@ object AlphaIcons {
         val Settings: ImageVector by lazy { tabler("Settings", false, "M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065z" to false, "M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" to false) }
         val Share: ImageVector by lazy { tabler("Share", false, "M6 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" to false, "M18 6m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" to false, "M18 18m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0" to false, "M8.7 10.7l6.6 -3.4" to false, "M8.7 13.3l6.6 3.4" to false) }
         val Shield: ImageVector by lazy { tabler("Shield", false, "M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3" to false) }
+        /** A shield around an atom: the chat is verified and its keys are post-quantum. */
+        val PostQuantumShield: ImageVector by lazy {
+            ImageVector.Builder("PostQuantumShield", 24.dp, 24.dp, 24f, 24f).apply {
+                fun stroke(d: String, w: Float) = addPath(
+                    addPathNodes(d), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = w,
+                    strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+                )
+                stroke("M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3", 2f)
+                stroke("M9.17 8.67a4 1.6 45 1 0 5.66 5.66a4 1.6 45 1 0 -5.66 -5.66", 1.3f)
+                stroke("M9.17 14.33a4 1.6 -45 1 0 5.66 -5.66a4 1.6 -45 1 0 -5.66 5.66", 1.3f)
+                addPath(addPathNodes("M10.9 11.5a1.1 1.1 0 1 0 2.2 0a1.1 1.1 0 1 0 -2.2 0"), fill = SolidColor(Color.Black))
+            }.build()
+        }
         val Storage: ImageVector by lazy { tabler("Storage", false, "M12 6m-8 0a8 3 0 1 0 16 0a8 3 0 1 0 -16 0" to false, "M4 6v6a8 3 0 0 0 16 0v-6" to false, "M4 12v6a8 3 0 0 0 16 0v-6" to false) }
         val SwapHoriz: ImageVector by lazy { tabler("SwapHoriz", false, "M21 17l-18 0" to false, "M6 10l-3 -3l3 -3" to false, "M3 7l18 0" to false, "M18 20l3 -3l-3 -3" to false) }
         val SwapVert: ImageVector by lazy { tabler("SwapVert", false, "M7 3l0 18" to false, "M10 6l-3 -3l-3 3" to false, "M20 18l-3 3l-3 -3" to false, "M17 21l0 -18" to false) }

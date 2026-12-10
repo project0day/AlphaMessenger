@@ -274,7 +274,7 @@ fn a_moderator_removes_comments_but_not_posts() {
 /// copies shaped by the sender's privacy settings: the fuller copy of one
 /// broadcast wins whatever order they arrive in; a newer broadcast wins.
 #[test]
-fn the_contact_copy_of_a_profile_wins_and_a_newer_one_replaces_it() {
+fn the_contact_copy_of_a_profile_wins_over_group_member_copies() {
     let (mut owner, mut a, _b, gid, chat) = channel();
     let profile = |version: u64, bio: &str, scope: &str| AlphaMessage::ProfileUpdate {
         version, display_name: "Owner".into(), bio: bio.into(),
@@ -295,5 +295,8 @@ fn the_contact_copy_of_a_profile_wins_and_a_newer_one_replaces_it() {
     assert_eq!(bio(&a), "about me", "the thinner copy of the same broadcast does not override");
     let ct = owner.forge(&gid, &profile(2, "", "member"));
     a.receive(&gid, &chat, &ct, 3);
-    assert_eq!(bio(&a), "", "a newer broadcast replaces it (e.g. no longer a contact)");
+    assert_eq!(bio(&a), "about me", "a newer member copy through a group never narrows a contact copy");
+    let ct = owner.forge(&gid, &profile(3, "new about", "contact"));
+    a.receive(&gid, &chat, &ct, 4);
+    assert_eq!(bio(&a), "new about", "a newer contact copy replaces it");
 }

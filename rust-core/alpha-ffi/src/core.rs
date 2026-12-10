@@ -86,6 +86,13 @@ fn take_armed(chat_id: &str) -> Option<i64> {
 const KV_BACKUP_AUTO_KEY: &str = "backup_auto_key";
 /// Largest backup container accepted for import.
 const MAX_BACKUP_BYTES: usize = 512 * 1024 * 1024;
+/// An app settings file (assistant profiles and the like) is small; a bigger one is not ours.
+const MAX_SETTINGS_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+fn settings_file_magic(kind: &str) -> String {
+    format!("alpha-settings:{kind}:1\n")
+}
+
 /// People in one group or channel (MLS): see `ensure_room_for_member`.
 pub(crate) const MAX_GROUP_MEMBERS: usize = 1000;
 const KV_RELAYS: &str = "relays_v1";
@@ -159,6 +166,8 @@ const KV_MEDIA_VAULT_KEY: &str = "media_vault_key";
 const KV_NO_STORE_DEFAULT: &str = "no_store_default";
 /// The user's own media servers, one base URL per line.
 const KV_OWN_MEDIA_SERVERS: &str = "own_media_servers";
+/// Set once the stored media server list is the whole list, not additions to the seed.
+const KV_MEDIA_SERVERS_WHOLE: &str = "media_servers_whole";
 /// Prefix: media scheduled for deletion from storage servers.
 const KV_PURGE_PREFIX: &str = alpha_database::whispers::MEDIA_PURGE_PREFIX;
 /// Prefix: media copies that wait for the phone's bytes on a free, unmetered link.
@@ -716,25 +725,44 @@ fn download_cancel_set() -> &'static std::sync::Mutex<std::collections::HashSet<
 /// Run a download to completion, or stop it once its op is cancelled (checked
 /// every 100 ms): dropping the future ends its requests; a streaming download
 /// keeps its `.part` for a later resume. `None` = cancelled.
-fn run_cancellable<F: std::future::Future>(op_id: Option<&str>, fut: F) -> Option<F::Output> {
-    let rt = runtime();
-    let Some(id) = op_id.map(str::to_string) else { return Some(rt.block_on(fut)) };
-    if let Ok(mut s) = download_cancel_set().lock() { s.remove(&id); }
-    let out = rt.block_on(async {
-        tokio::pin!(fut);
-        loop {
-            tokio::select! {
-                r = &mut fut => return Some(r),
-                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
-                    if download_cancel_set().lock().map(|s| s.contains(&id)).unwrap_or(false) {
-                        return None;
+/// One download's stop signal across all its steps: a stop that lands between two
+/// steps still stops the next one (it is cleared only when the scope opens and ends).
+struct CancelScope(Option<String>);
+
+impl CancelScope {
+    fn begin(op_id: Option<&str>) -> Self {
+        let id = op_id.map(str::to_string);
+        if let (Some(id), Ok(mut s)) = (&id, download_cancel_set().lock()) { s.remove(id); }
+        Self(id)
+    }
+
+    fn cancelled(&self) -> bool {
+        self.0.as_ref().is_some_and(|id| download_cancel_set().lock().map(|s| s.contains(id)).unwrap_or(false))
+    }
+
+    /// `None` when stopped.
+    fn run<F: std::future::Future>(&self, fut: F) -> Option<F::Output> {
+        let rt = runtime();
+        if self.0.is_none() { return Some(rt.block_on(fut)) }
+        if self.cancelled() { return None }
+        rt.block_on(async {
+            tokio::pin!(fut);
+            loop {
+                tokio::select! {
+                    r = &mut fut => return Some(r),
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                        if self.cancelled() { return None; }
                     }
                 }
             }
-        }
-    });
-    if let Ok(mut s) = download_cancel_set().lock() { s.remove(&id); }
-    out
+        })
+    }
+}
+
+impl Drop for CancelScope {
+    fn drop(&mut self) {
+        if let (Some(id), Ok(mut s)) = (&self.0, download_cancel_set().lock()) { s.remove(id); }
+    }
 }
 
 /// Uploads currently being worked on by someone else.
@@ -1075,6 +1103,9 @@ mod devices;
 mod device_claim;
 mod relay_routes;
 mod assistant;
+mod suite_upgrade;
+mod group_history;
+mod event_sink;
 pub use assistant::{is_local_chat, is_assistant_chat, is_assistant_conversation, AssistantConversation};
 
 /// Running catch-ups and live relays, reported to the app as they change — the
@@ -1183,6 +1214,20 @@ fn media_download_error(what: &str, e: alpha_media::MediaError) -> MessengerErro
     }
 }
 
+/// The named server's head start before every other one is asked for a manifest.
+const MANIFEST_HEAD_START: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// A manifest neither its server nor a copy search gave back. Gone only when its own
+/// server and every other said "not here"; anything else may still come back.
+fn manifest_error(primary: alpha_media::MediaError, search: Option<alpha_media::MediaError>) -> MessengerError {
+    use alpha_media::MediaError;
+    match (&primary, &search) {
+        (MediaError::NotOnServer(_), Some(MediaError::Gone)) => MessengerError::MediaGone,
+        (MediaError::UnknownServer, _) => MessengerError::MediaUnknownServer,
+        _ => MessengerError::NetworkError { description: format!("manifest download: {primary}") },
+    }
+}
+
 impl From<String> for MessengerError {
     fn from(s: String) -> Self {
         MessengerError::InternalError { description: s }
@@ -1206,6 +1251,7 @@ pub enum MessageType {
     disappearing,
     media,
     read_signal,
+    group_update,
 }
 
 impl From<alpha_database::models::MessageType> for MessageType {
@@ -1219,6 +1265,7 @@ impl From<alpha_database::models::MessageType> for MessageType {
             alpha_database::models::MessageType::Disappearing => MessageType::disappearing,
             alpha_database::models::MessageType::Media => MessageType::media,
             alpha_database::models::MessageType::ReadSignal => MessageType::read_signal,
+            alpha_database::models::MessageType::GroupUpdate => MessageType::group_update,
         }
     }
 }
@@ -1367,6 +1414,45 @@ pub struct ChatInfo {
     pub my_role: String,
     /// A group's channel settings, as [channel_settings] gives them; empty for a 1:1.
     pub channel_settings: String,
+    /// Reactions on my messages not seen yet, and the newest one's emoji ("" when none).
+    pub unread_reactions: u32,
+    pub unread_reaction_emoji: String,
+    /// Groups: unread messages that name me or answer me.
+    pub unread_mentions: u32,
+}
+
+/// What still notifies in a muted group. Both on unless switched off.
+#[derive(Debug, Clone)]
+pub struct ChatMuteExceptions {
+    pub mentions: bool,
+    pub replies: bool,
+}
+
+fn mute_exceptions_key(chat_id: &str) -> String {
+    format!("mute_exceptions:{chat_id}")
+}
+
+fn mute_exceptions_of(conn: &rusqlite::Connection, chat_id: &str) -> ChatMuteExceptions {
+    let v = KeyValueRepo::get(conn, &mute_exceptions_key(chat_id)).ok().flatten().unwrap_or_default();
+    // Stored as the kinds switched OFF, so a chat never touched keeps both.
+    ChatMuteExceptions { mentions: !v.contains("mentions"), replies: !v.contains("replies") }
+}
+
+/// Where a chat needs its reader (see [`AlphaMessengerCore::chat_attention`]).
+#[derive(Debug, Clone, Default)]
+pub struct ChatAttention {
+    /// The oldest unread incoming message: the unread part starts there.
+    pub first_unread: Option<String>,
+    /// Unread messages that name me or answer me, oldest first.
+    pub mentions: Vec<String>,
+    /// My messages with reactions not seen yet, oldest first.
+    pub reactions: Vec<String>,
+}
+
+/// This name as a mention of it reads after "@", the way the composer writes it.
+fn mention_token_of(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join("_")
+        .chars().filter(|c| c.is_alphanumeric() || *c == '_' || *c == '.').take(40).collect()
 }
 
 /// A time from the app (RFC 3339, seconds optional) as the UTC text the
@@ -1616,6 +1702,9 @@ fn chat_info_basic(id: String, chat_type: String, name: Option<String>, epoch: u
         member_count: 0,
         my_role: String::new(),
         channel_settings: String::new(),
+        unread_reactions: 0,
+        unread_reaction_emoji: String::new(),
+        unread_mentions: 0,
     }
 }
 
@@ -2297,8 +2386,23 @@ impl AlphaMessengerCore {
             }
         }
 
-        if let Some(list) = KeyValueRepo::get(&db.connection(), KV_OWN_MEDIA_SERVERS).ok().flatten() {
-            alpha_media::set_own_servers(list.lines().map(str::to_string).collect());
+        {
+            // One connection guard for the whole step: the lock is not re-entrant.
+            let conn = db.connection();
+            if let Some(list) = KeyValueRepo::get(&conn, KV_OWN_MEDIA_SERVERS).ok().flatten() {
+                let mut urls: Vec<String> = list.lines().map(str::to_string).filter(|s| !s.trim().is_empty()).collect();
+                // A list kept before it replaced the seed held only additions to it: the seed
+                // joins once, or files would lose their public copies.
+                let whole = KeyValueRepo::get(&conn, KV_MEDIA_SERVERS_WHOLE).ok().flatten().is_some();
+                if !urls.is_empty() && !whole {
+                    for s in alpha_media::DEFAULT_BLOSSOM_SERVERS {
+                        if !urls.iter().any(|u| u.trim_end_matches('/') == *s) { urls.push(s.to_string()); }
+                    }
+                    let _ = KeyValueRepo::set(&conn, KV_OWN_MEDIA_SERVERS, &urls.join("\n"));
+                }
+                let _ = KeyValueRepo::set(&conn, KV_MEDIA_SERVERS_WHOLE, "1");
+                alpha_media::set_own_servers(urls);
+            }
         }
         alpha_media::set_copy_ledger(Arc::new(KvCopyLedger { db: db.clone() }));
 
@@ -2542,7 +2646,7 @@ impl AlphaMessengerCore {
     /// Export the public key package for sharing with peers.
     pub fn export_public_key_package(&self) -> Result<String, MessengerError> {
         let mls = self.mls_session.lock().map_err(|e| MessengerError::InternalError { description: e.to_string() })?;
-        let kp = mls.generate_key_packages()
+        let kp = mls.generate_key_package_in(alpha_mls::HYBRID_CIPHERSUITE)
             .map_err(|e| MessengerError::CryptoError { description: format!("failed to generate key package: {}", e) })?;
         let kp_bytes = kp.key_package_bytes()
             .map_err(|e| MessengerError::CryptoError { description: format!("failed to serialize key package: {}", e) })?;
@@ -3332,6 +3436,33 @@ impl AlphaMessengerCore {
 
         tracing::info!("export_backup: wrote {} bytes (plaintext {} bytes)", container.len(), sql.len());
         Ok(container)
+    }
+
+    /// Seals app settings (e.g. assistant profiles with their keys) for a file the user
+    /// moves between phones. `kind` is sealed in, so one kind of file never opens as another.
+    pub fn seal_settings_file(&self, kind: String, data: Vec<u8>, password: String) -> Result<Vec<u8>, MessengerError> {
+        let password = zeroize::Zeroizing::new(password);
+        if password.chars().count() < 8 {
+            return Err(MessengerError::InvalidArgument { description: "password too short".into() });
+        }
+        let mut plain = zeroize::Zeroizing::new(settings_file_magic(&kind).into_bytes());
+        plain.extend_from_slice(&data);
+        keys::backup::encrypt_backup(&password, &plain, &KdfParams::recommended())
+            .map_err(|e| MessengerError::CryptoError { description: format!("settings seal: {e}") })
+    }
+
+    pub fn open_settings_file(&self, kind: String, container: Vec<u8>, password: String) -> Result<Vec<u8>, MessengerError> {
+        let password = zeroize::Zeroizing::new(password);
+        if container.len() > MAX_SETTINGS_FILE_BYTES {
+            return Err(MessengerError::InvalidArgument { description: "file too large".into() });
+        }
+        let plain = zeroize::Zeroizing::new(
+            keys::backup::decrypt_backup(&password, &container)
+                .map_err(|e| MessengerError::CryptoError { description: format!("settings open: {e}") })?,
+        );
+        let magic = settings_file_magic(&kind);
+        plain.strip_prefix(magic.as_bytes()).map(<[u8]>::to_vec)
+            .ok_or_else(|| MessengerError::InvalidArgument { description: "not this kind of file".into() })
     }
 
     /// Decrypt a backup container and validate it, WITHOUT touching the live
@@ -4741,8 +4872,9 @@ impl AlphaMessengerCore {
         let rt = runtime();
         // MLS KeyPackages are ONE-TIME: a distinct unused one per phone of the
         // peer, so concurrent invites never reuse a consumed init_key.
-        let mut kps = self.member_key_packages(&peer_pk)?;
-        let own_others = self.own_other_device_kps();
+        let mut kps = self.member_key_packages(&peer_pk, None)?;
+        let suite = kps.first().and_then(|kp| alpha_mls::key_package_suite(kp)).unwrap_or(alpha_mls::DEFAULT_CIPHERSUITE);
+        let own_others = self.own_other_device_kps(suite);
         kps.extend(own_others.iter().cloned());
 
         // 3. Build the MLS Welcome locally (one for every phone it brings in).
@@ -5886,7 +6018,7 @@ impl AlphaMessengerCore {
         }
 
         // --- Read existing row + bump version atomically ---
-        let (new_version, applied_name, applied_desc, applied_avatar_path, applied_hash) = {
+        let (new_version, applied_name, applied_desc, applied_avatar_path, applied_hash, changes) = {
             let conn = self.db.connection();
             let existing = ChatRepo::get(&conn, &chat_id)
                 .map_err(|e| MessengerError::DatabaseError { description: format!("chat lookup: {}", e) })?
@@ -5935,7 +6067,14 @@ impl AlphaMessengerCore {
                 new_ver,
             ).map_err(|e| MessengerError::DatabaseError { description: format!("apply metadata: {}", e) })?;
 
-            (new_ver, new_name, new_desc, new_path, new_hash)
+            // What members see changed, as rows of the group's history.
+            let mut changes: Vec<(&str, String)> = Vec::new();
+            if existing.name.clone().unwrap_or_default() != new_name {
+                changes.push(("title", serde_json::json!({ "title": new_name }).to_string()));
+            }
+            if existing.avatar_hash != new_hash { changes.push(("avatar", String::new())); }
+            if existing.description != new_desc { changes.push(("description", String::new())); }
+            (new_ver, new_name, new_desc, new_path, new_hash, changes)
         };
 
         // --- Build and broadcast through MLS into the chat ---
@@ -5983,6 +6122,7 @@ impl AlphaMessengerCore {
         self.publish_application_message(&group_id, epoch, ciphertext)?;
         self.persist_mls_storage();
         tracing::info!("set_group_metadata: shipped v{} for chat {}", new_version, chat_id);
+        for (action, detail) in changes { self.emit_update(&chat_id, action, "", "", &detail); }
         Ok(())
     }
 
@@ -6380,6 +6520,8 @@ impl AlphaMessengerCore {
     /// List all chats with the chat-list UX extras (preview, unread count,
     /// pin/mute/archive flags). Pinned first, then by updated_at desc.
     pub fn list_chats(&self) -> Result<Vec<ChatInfo>, MessengerError> {
+        // Our own key, read before the DB lock: a reaction of ours that came back is not news.
+        let me = self.own_hex_in("");
         let conn = self.db.connection();
         let chats = ChatRepo::list(&conn)
             .map_err(|e| MessengerError::DatabaseError { description: format!("database error: {}", e) })?;
@@ -6397,11 +6539,18 @@ impl AlphaMessengerCore {
         let held_ids: std::collections::HashSet<String> = KeyValueRepo::list(&conn).unwrap_or_default()
             .into_iter().filter_map(|e| e.key.strip_prefix(KV_HELD_PREFIX).map(str::to_string)).collect();
 
+        let token = mention_token_of(&KeyValueRepo::get(&conn, PROFILE_KV_NAME).ok().flatten().unwrap_or_default());
         let mut out = Vec::with_capacity(chats.len());
+        let mut updates: Vec<(usize, alpha_database::Message)> = Vec::new();
         for c in chats {
             if is_assistant_conversation(&c.id) { continue; }
             let latest = MessageRepo::latest_in_chat_skipping(&conn, &c.id, &held_ids).ok().flatten();
             let unread = MessageRepo::count_unread(&conn, &c.id).unwrap_or(0) as u32;
+            let (unread_reactions, unread_reaction_emoji) = MessageRepo::unread_reactions(&conn, &c.id, &crate::personas::get(&c.id).map(|p| p.keys.public_key().to_hex()).unwrap_or_else(|| me.clone()))
+                .map(|(n, e)| (n.max(0) as u32, e.unwrap_or_default())).unwrap_or_default();
+            let unread_mentions = if c.chat_type.as_str() == "group" {
+                MessageRepo::unread_mention_ids(&conn, &c.id, &token).map(|v| v.len() as u32).unwrap_or(0)
+            } else { 0 };
             // Status of the latest message (only meaningful when it's ours).
             // SINGLE SOURCE OF TRUTH: this precedence mirrors MessageUi.toMessageUi
             // (MessageUi.kt:181-186,344) exactly so the chat-list preview and the
@@ -6494,6 +6643,15 @@ impl AlphaMessengerCore {
                 }
                 None => (String::new(), String::new(), String::new(), false, false),
             };
+            let at_ms = |t: &str| chrono::DateTime::parse_from_rfc3339(t).map(|d| d.timestamp_millis()).unwrap_or(0);
+            if c.chat_type.as_str() == "group" {
+                let channel = alpha_database::group_roles::is_channel(&conn, &c.id);
+                if let Some(u) = MessageRepo::latest_group_update(&conn, &c.id, channel).ok().flatten()
+                    .filter(|u| at_ms(&u.created_at) > at_ms(&msg_at))
+                {
+                    updates.push((out.len(), u));
+                }
+            }
             let ephemeral_seconds = alpha_database::KeyValueRepo::get(&conn, &format!("chat_ephemeral:{}", c.id))
                 .ok().flatten().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
             out.push(ChatInfo {
@@ -6519,9 +6677,25 @@ impl AlphaMessengerCore {
                 member_count: 0,
                 my_role: String::new(),
                 channel_settings: String::new(),
+                unread_reactions,
+                unread_reaction_emoji,
+                unread_mentions,
             });
         }
         drop(conn);
+        // A group's newest change outranks an older message in its preview, worded
+        // as its history shows it (shaped once the database is free again).
+        for (i, mut u) in updates {
+            self.shape_group_updates(&out[i].id.clone(), std::slice::from_mut(&mut u));
+            let content = u.content.unwrap_or_default();
+            out[i].last_message_outgoing = serde_json::from_str::<serde_json::Value>(&content).ok()
+                .is_some_and(|v| v.get("by").and_then(|b| b.as_str()) == Some("self"));
+            out[i].last_message_preview = content;
+            out[i].last_message_kind = "group_update".to_string();
+            out[i].last_message_at = u.created_at;
+            out[i].last_message_status = String::new();
+            out[i].last_message_unplayed = false;
+        }
         // Who I am in each group and how many are in it, so a chat opens with its real
         // header and composer on the first frame. Each lock on its own: identity, then
         // the database, then MLS — never one inside another.
@@ -7594,7 +7768,15 @@ impl AlphaMessengerCore {
             alpha_database::group_roles::set_pinned(&conn, &chat_id, &target_id, pin);
         }
         if is_local_chat(&chat_id) { return Ok(()); }
-        let msg = AlphaMessage::PinMessage { target_id, unpin: !pin, ts: chrono::Utc::now().to_rfc3339() };
+        let ts = chrono::Utc::now().to_rfc3339();
+        if pin {
+            alpha_database::group_roles::record_update(
+                &self.db.connection(), &chat_id, &format!("pin:{target_id}:{ts}"), &own_hex, "pin", "",
+                &serde_json::json!({ "m": target_id }).to_string(), &ts,
+            );
+            self.callback.on_chat_metadata_updated(&chat_id);
+        }
+        let msg = AlphaMessage::PinMessage { target_id, unpin: !pin, ts };
         let payload = alpha_messages::serialize(&msg)
             .map_err(|e| MessengerError::InternalError { description: e.to_string() })?;
         self.queue_and_send(&chat_id, &payload, &format!("pin-{}", uuid::Uuid::new_v4()))
@@ -7761,6 +7943,82 @@ impl AlphaMessengerCore {
     pub fn is_tor_enabled(&self) -> bool {
         let conn = self.db.connection();
         KeyValueRepo::get(&conn, KV_TOR_PROXY).ok().flatten().map(|v| !v.trim().is_empty()).unwrap_or(false)
+    }
+
+    /// Where a chat needs the reader: its first unread message, the unread ones that
+    /// call on me (groups only) and my messages with reactions not seen yet.
+    pub fn chat_attention(&self, chat_id: String) -> ChatAttention {
+        let token = self.mention_token();
+        let me = self.own_hex_in(&chat_id);
+        let conn = self.db.connection();
+        let group = ChatRepo::get(&conn, &chat_id).ok().flatten()
+            .is_some_and(|c| c.chat_type.as_str() == "group");
+        ChatAttention {
+            first_unread: MessageRepo::first_unread_incoming(&conn, &chat_id).ok().flatten(),
+            mentions: if group { MessageRepo::unread_mention_ids(&conn, &chat_id, &token).unwrap_or_default() } else { Vec::new() },
+            reactions: MessageRepo::unread_reaction_targets(&conn, &chat_id, &me).unwrap_or_default(),
+        }
+    }
+
+    /// Whether this message of a muted chat still notifies: in a group, it names me or
+    /// answers a message of mine and the group lets that kind through.
+    pub fn breaks_through_mute(&self, chat_id: String, message_id: String) -> bool {
+        let token = self.mention_token();
+        let conn = self.db.connection();
+        let group = ChatRepo::get(&conn, &chat_id).ok().flatten()
+            .is_some_and(|c| c.chat_type.as_str() == "group");
+        if !group {
+            return false;
+        }
+        let ex = mute_exceptions_of(&conn, &chat_id);
+        match MessageRepo::calls_on_me(&conn, &message_id, &token).ok().flatten().as_deref() {
+            Some("mention") => ex.mentions,
+            Some("reply") => ex.replies,
+            _ => false,
+        }
+    }
+
+    pub fn chat_mute_exceptions(&self, chat_id: String) -> ChatMuteExceptions {
+        mute_exceptions_of(&self.db.connection(), &chat_id)
+    }
+
+    pub fn set_chat_mute_exceptions(&self, chat_id: String, exceptions: ChatMuteExceptions) -> Result<(), MessengerError> {
+        let off: Vec<&str> = [("mentions", exceptions.mentions), ("replies", exceptions.replies)]
+            .into_iter().filter(|(_, on)| !on).map(|(k, _)| k).collect();
+        let conn = self.db.connection();
+        let key = mute_exceptions_key(&chat_id);
+        let res = if off.is_empty() { KeyValueRepo::delete(&conn, &key).map(|_| ()) } else { KeyValueRepo::set(&conn, &key, &off.join(",")) };
+        res.map_err(|e| MessengerError::DatabaseError { description: e.to_string() })
+    }
+
+    /// The reactions on these messages of mine were on screen.
+    pub fn mark_reactions_seen(&self, chat_id: String, message_ids: Vec<String>) -> Result<(), MessengerError> {
+        let conn = self.db.connection();
+        MessageRepo::mark_reactions_seen(&conn, &chat_id, &message_ids)
+            .map(|_| ())
+            .map_err(|e| MessengerError::DatabaseError { description: e.to_string() })
+    }
+
+    /// How others name me in a message: "@" + my name as the composer writes it
+    /// (spaces to "_", letters, digits, "_" and "." only, at most 40).
+    fn mention_token(&self) -> String {
+        let conn = self.db.connection();
+        let name = KeyValueRepo::get(&conn, PROFILE_KV_NAME).ok().flatten().unwrap_or_default();
+        mention_token_of(&name)
+    }
+
+    /// The newest reaction on my messages not seen yet, for its notification: JSON
+    /// {id, sender_id, emoji, text, kind} of the reaction and the message it is on; "" when none.
+    pub fn latest_unread_reaction(&self, chat_id: String) -> String {
+        let me = self.own_hex_in(&chat_id);
+        let conn = self.db.connection();
+        match MessageRepo::latest_unread_reaction(&conn, &chat_id, &me).ok().flatten() {
+            Some((id, sender_id, emoji, text, kind)) => serde_json::json!({
+                "id": id, "sender_id": sender_id, "emoji": emoji,
+                "text": text.unwrap_or_default(), "kind": kind,
+            }).to_string(),
+            None => String::new(),
+        }
     }
 
     /// Mark every incoming message in a chat as read AND clear the manual
@@ -8580,8 +8838,10 @@ impl AlphaMessengerCore {
     /// fetch + verify (sha256) + decrypt the manifest blob and return the FULL ref
     /// (with chunks). Otherwise return the ref unchanged (inline / legacy).
     fn resolve_manifest(&self, media_ref: &MediaRef) -> Result<MediaRef, MessengerError> {
-        use sha2::Digest;
-        let rt = runtime();
+        runtime().block_on(self.resolve_manifest_async(media_ref))
+    }
+
+    async fn resolve_manifest_async(&self, media_ref: &MediaRef) -> Result<MediaRef, MessengerError> {
         // RECURSE through nested manifests. PROVEN on device (MFDIAG): a manifest blob
         // can itself contain another slim external-manifest ref (M2 → M1 → … → full),
         // so a single resolve stops at an inner manifest with chunks=0 → the downloader
@@ -8601,48 +8861,8 @@ impl AlphaMessengerCore {
                 .map_err(|e| MessengerError::InvalidArgument { description: format!("manifest: bad key: {e}") })?
                 .try_into().map_err(|_| MessengerError::InvalidArgument { description: "manifest: key not 32 bytes".into() })?;
             let t_dl = std::time::Instant::now();
-            // The manifest is a content-addressed object like a chunk, and its
-            // identity is ALREADY in the ref: `manifest_hash` is the SHA-256 of
-            // exactly the bytes uploaded (see externalize_ref_if_large).
-            // So the loss of one server does not make the whole file
-            // unavailable — a copy can be found on any of our storages. Without
-            // this step chunk discovery is useless: there is no way to reach
-            // the chunk list.
-            // A server only the sender named is not contacted without Tor (it would see our IP).
-            let client = self.blossom_for(media_ref.tor);
-            let direct = if client.via_tor() || client.is_known(&url) {
-                rt.block_on(client.download(&url))
-            } else {
-                Err(alpha_media::MediaError::UnknownServer)
-            };
-            let blob = match direct {
-                Ok(b) => b,
-                Err(primary) => {
-                    let recovered = current.manifest_hash.as_deref()
-                        .map(|id| rt.block_on(self.blossom_for(media_ref.tor).discover_by_content_id(id)));
-                    match recovered {
-                        Some(Ok(b)) => {
-                            tracing::info!(target: "alpha_ffi", "MANIFEST_DISCOVER recovered by content-id");
-                            b
-                        }
-                        // Its own server and every other one said "not here": the file list is gone.
-                        Some(Err(alpha_media::MediaError::Gone)) if matches!(primary, alpha_media::MediaError::NotOnServer(_)) =>
-                            return Err(MessengerError::MediaGone),
-                        _ if matches!(primary, alpha_media::MediaError::UnknownServer) =>
-                            return Err(MessengerError::MediaUnknownServer),
-                        _ => return Err(MessengerError::NetworkError {
-                            description: format!("manifest download: {primary}"),
-                        }),
-                    }
-                }
-            };
+            let blob = self.fetch_manifest_blob(self.blossom_for(media_ref.tor), &url, current.manifest_hash.as_deref()).await?;
             tracing::info!(target: "alpha_ffi", "STAGE_MANIFEST depth={} download={}ms size={}", depth, t_dl.elapsed().as_millis(), blob.len());
-            if let Some(expected) = &current.manifest_hash {
-                let got = hex::encode(sha2::Sha256::digest(&blob));
-                if &got != expected {
-                    return Err(MessengerError::InternalError { description: "manifest hash mismatch".into() });
-                }
-            }
             let plain = alpha_media::manifest_blob::open(&blob, &key)
                 .map_err(|e| MessengerError::InternalError { description: format!("manifest decrypt: {e}") })?;
             current = serde_json::from_slice(&plain)
@@ -8651,6 +8871,70 @@ impl AlphaMessengerCore {
         // The route belongs to the message, whatever the manifest says.
         current.tor = current.tor || media_ref.tor;
         Ok(current)
+    }
+
+    /// The manifest blob, verified against `id` when the ref carries it.
+    ///
+    /// The manifest is a content-addressed object like a chunk, and its identity is
+    /// ALREADY in the ref: `manifest_hash` is the SHA-256 of exactly the bytes uploaded
+    /// (see externalize_ref_if_large). So the loss of one server does not make the file
+    /// unavailable: a copy is found on any of our storages. The named server gets a
+    /// head start; if it has not answered by then, every other server is asked too and
+    /// the first verified copy wins, so a server that holds the line open costs seconds.
+    /// A server only the sender named is not contacted without Tor (it would see our IP).
+    async fn fetch_manifest_blob(&self, client: &BlossomClient, url: &str, id: Option<&str>) -> Result<Vec<u8>, MessengerError> {
+        use alpha_media::MediaError;
+        use sha2::Digest;
+        let allowed = client.via_tor() || client.is_known(url);
+        let direct = async {
+            if !allowed {
+                return Err(MediaError::UnknownServer);
+            }
+            let body = client.download(url).await?;
+            match id {
+                Some(id) if !hex::encode(sha2::Sha256::digest(&body)).eq_ignore_ascii_case(id) =>
+                    Err(MediaError::DownloadFailed("manifest hash mismatch".into())),
+                _ => Ok(body),
+            }
+        };
+        tokio::pin!(direct);
+        let early = tokio::select! {
+            r = &mut direct => Some(r),
+            _ = tokio::time::sleep(MANIFEST_HEAD_START) => None,
+        };
+        let early = match early {
+            Some(Ok(b)) => return Ok(b),
+            other => other.map(|r| r.err().expect("Ok returned above")),
+        };
+        let Some(id) = id else {
+            let primary = match early {
+                Some(e) => e,
+                None => match direct.await { Ok(b) => return Ok(b), Err(e) => e },
+            };
+            return Err(manifest_error(primary, None));
+        };
+        let discover = client.discover_except(id, allowed.then_some(url));
+        tokio::pin!(discover);
+        let (primary, found) = match early {
+            Some(p) => (p, discover.await),
+            None => tokio::select! {
+                r = &mut direct => match r {
+                    Ok(b) => return Ok(b),
+                    Err(p) => (p, discover.await),
+                },
+                d = &mut discover => match d {
+                    Ok(b) => (MediaError::Gone, Ok(b)),
+                    Err(d) => match direct.await { Ok(b) => return Ok(b), Err(p) => (p, Err(d)) },
+                },
+            },
+        };
+        match found {
+            Ok(b) => {
+                tracing::warn!(target: "alpha_ffi", "MANIFEST_DISCOVER recovered by content-id");
+                Ok(b)
+            }
+            Err(d) => Err(manifest_error(primary, Some(d))),
+        }
     }
 
     /// Fast-batch phase B — broadcast an already-uploaded media ref with a
@@ -9988,16 +10272,28 @@ impl AlphaMessengerCore {
         }
     }
 
-    /// The user's own media servers, used before the public ones.
+    /// The media servers in use: the user's list, or the seed list while they keep none.
     pub fn own_media_servers(&self) -> Vec<String> {
-        alpha_media::own_servers()
+        self.blossom.all_servers()
     }
 
+    /// Replaces the whole list; an empty one goes back to the seed list.
     pub fn set_own_media_servers(&self, urls: Vec<String>) -> Result<(), MessengerError> {
         alpha_media::set_own_servers(urls);
         let kept = alpha_media::own_servers().join("\n");
-        KeyValueRepo::set(&self.db.connection(), KV_OWN_MEDIA_SERVERS, &kept)
-            .map_err(|e| MessengerError::DatabaseError { description: e.to_string() })
+        let conn = self.db.connection();
+        KeyValueRepo::set(&conn, KV_OWN_MEDIA_SERVERS, &kept)
+            .and_then(|_| KeyValueRepo::set(&conn, KV_MEDIA_SERVERS_WHOLE, "1"))
+            .map_err(|e| MessengerError::DatabaseError { description: e.to_string() })?;
+        drop(conn);
+        self.measure_media_servers();
+        Ok(())
+    }
+
+    /// Times every media server in the background, so files go to the fastest reachable.
+    fn measure_media_servers(&self) {
+        let client = self.blossom.clone();
+        runtime().spawn(async move { client.measure_servers().await });
     }
 
     /// Whether `url` stores a blob and gives it back unchanged: "" when it does,
@@ -10079,14 +10375,17 @@ impl AlphaMessengerCore {
         // PROTOCOL v2: if this is a slim external-manifest ref, fetch + decrypt the
         // manifest blob to recover the full chunk list. Inline/legacy refs pass
         // through unchanged, so old messages keep working with no migration.
-        let media_ref = self.resolve_manifest(&media_ref)?;
+        let scope = CancelScope::begin(op_id.as_deref());
+        let cancelled = || MessengerError::NetworkError { description: "download cancelled".into() };
+        let t_req = std::time::Instant::now();
+        let media_ref = scope.run(self.resolve_manifest_async(&media_ref)).ok_or_else(cancelled)?.inspect_err(|e| {
+            tracing::warn!(target: "alpha_ffi", "DL_MANIFEST_FAIL after={}ms err={e}", t_req.elapsed().as_millis());
+        })?;
 
         let upload_result = media_ref.to_upload_result()
             .map_err(|e| MessengerError::InvalidArgument { description: format!("invalid media_ref: {}", e) })?;
 
         let rt = runtime();
-        let cancel_id = op_id.clone();
-        let cancelled = || MessengerError::NetworkError { description: "download cancelled".into() };
         let vault = self.vault_for(&media_ref.media_type);
         // A streaming ref's blobs are encrypted PER CHUNK — each with its own
         // nonce derived from the chunk index. The legacy whole-file path below
@@ -10107,7 +10406,7 @@ impl AlphaMessengerCore {
                     });
                 }
             };
-            run_cancellable(cancel_id.as_deref(), self.media_for(media_ref.tor).download_streaming_to_file(
+            scope.run(self.media_for(media_ref.tor).download_streaming_to_file(
                 &upload_result.media_key,
                 &upload_result.media_hash,
                 chunks,
@@ -10125,7 +10424,7 @@ impl AlphaMessengerCore {
                 let progress = move |done, total| ued.emit(CoreEvent::MediaProgress {
                     op_id: id.clone(), downloaded: done, total, terminal: total > 0 && done >= total,
                 });
-                run_cancellable(cancel_id.as_deref(), self.media_for(media_ref.tor).download_with_progress(
+                scope.run(self.media_for(media_ref.tor).download_with_progress(
                     &upload_result.media_key,
                     &upload_result.media_hash,
                     &upload_result.blob_urls,
@@ -10337,6 +10636,7 @@ impl AlphaMessengerCore {
         if !available {
             return Ok(());
         }
+        self.measure_media_servers();
         if let Some(ws) = self.wake_service.lock().ok().as_ref().and_then(|w| w.as_ref()) {
             ws.network_changed();
         }
@@ -10364,6 +10664,7 @@ impl AlphaMessengerCore {
             return Ok(());
         }
         let rt = runtime();
+        self.measure_media_servers();
 
         // 1. Connect to all enabled relays.
         rt.block_on(self.transport.connect())
@@ -10465,9 +10766,6 @@ impl AlphaMessengerCore {
         //     MutexGuard is !Send and we cannot hold it across the
         //     network await inside `catch_up()`.
         let cu_transport = (*self.transport).clone();
-        // Separate transport clone for replying to role-sync requests that
-        // arrived while we were offline (owner answers on next catch-up).
-        let cu_resp_transport = (*self.transport).clone();
         let cu_db = Arc::clone(&self.db);
         let cu_avatars_dir = self.contact_avatars_dir.clone();
         let cu_group_avatars_dir = self.group_avatars_dir.clone();
@@ -10475,8 +10773,7 @@ impl AlphaMessengerCore {
             .map_err(|e| MessengerError::InternalError { description: format!("catch-up sync state init: {}", e) })?;
         let cu_mls = Arc::clone(&self.mls_session);
         let cu_identity = Arc::clone(&self.identity);
-        let cu_callback = self.callback.clone();
-        let cu_events = self.event_dispatcher.clone();
+        let cu_sink = self.event_sink();
         let cu_run = self.sync_gauge.begin();
         runtime().spawn(async move {
             let _run = cu_run;
@@ -10544,106 +10841,13 @@ impl AlphaMessengerCore {
                             }
                         }
                     }
-                    // What arrived gets its "delivered" back — one receipt per chat.
-                    send_delivered(&cu_db, &cu_mls, &cu_identity, &cu_resp_transport, received_by_chat(&events));
-                    for ev in events {
-                        match ev {
-                            ProcessedEvent::NewMessage { chat_id, message, .. } => {
-                                let json = serde_json::to_string(&message).unwrap_or_default();
-                                cu_events.emit(CoreEvent::MessageReceived { chat_id, message_json: json });
-                            }
-                            ProcessedEvent::DeliveredReceived { chat_id, sender_id, message_ids } => {
-                                apply_delivered(&cu_db, &cu_mls, &cu_callback, &chat_id, &sender_id, &message_ids);
-                            }
-                            // Transport directory. The core does the
-                            // verification: it needs group membership and the
-                            // MLS epoch. Never becomes a chat bubble.
-                            ProcessedEvent::DirectoryReceived {
-                                chat_id, sender_id, version, revision, entries,
-                            } => {
-                                if let Ok(gid) = hex::decode(&chat_id) {
-                                    apply_group_directory_raw(
-                                        &cu_db, &cu_mls, &cu_identity,
-                                        &gid, &sender_id, version, revision, &entries,
-                                    );
-                                }
-                            }
-                            ProcessedEvent::SecretChatSignal { chat_id, sender_id, invite_id, step, data } => {
-                                let ctx = secret_chat::Ctx {
-                                    db: &cu_db, mls: &cu_mls, identity: &cu_identity,
-                                    transport: &cu_resp_transport, callback: &cu_callback,
-                                };
-                                secret_chat::on_signal(&ctx, &chat_id, &sender_id, &invite_id, &step, &data);
-                            }
-                            ProcessedEvent::NewChat { group_id } => {
-                                cu_callback.on_chat_created(&group_id, "group");
-                            }
-                            ProcessedEvent::MemberAdded { chat_id, member } => {
-                                cu_callback.on_member_added(&chat_id, &member);
-                            }
-                            ProcessedEvent::MemberRemoved { chat_id, member } => {
-                                cu_callback.on_member_removed(&chat_id, &member);
-                            }
-                            ProcessedEvent::ChatMetadataUpdated { chat_id } => {
-                                cu_callback.on_chat_metadata_updated(&chat_id);
-                            }
-                            ProcessedEvent::MemberBanned { chat_id, target_pubkey, reason } => {
-                                if who_in_raw(&cu_identity, &chat_id).map(|(h, _)| h) == Some(target_pubkey) {
-                                    apply_ban_raw(&cu_db, &cu_mls, &chat_id, &reason);
-                                }
-                                cu_callback.on_chat_metadata_updated(&chat_id);
-                            }
-                            ProcessedEvent::ChatDisbanded { chat_id } => {
-                                apply_disband_raw(&cu_db, &cu_mls, &chat_id);
-                                cu_callback.on_chat_metadata_updated(&chat_id);
-                            }
-                            ProcessedEvent::ChatDeletedByPeer { chat_id } => {
-                                wipe_direct_raw(&cu_db, &cu_mls, &chat_id);
-                                cu_callback.on_chat_metadata_updated(&chat_id);
-                            }
-                            ProcessedEvent::RoleSyncRequested { chat_id } => {
-                                // Owner answers a sync request that arrived while
-                                // offline (no-op for non-owners) + re-broadcasts
-                                // current metadata (group avatar/desc).
-                                publish_role_snapshot_raw(
-                                    &cu_db, &cu_mls, &cu_identity,
-                                    cu_resp_transport.clone(), &chat_id, false,
-                                );
-                                broadcast_current_metadata_raw(
-                                    &cu_db, &cu_mls, &cu_identity,
-                                    cu_resp_transport.clone(), &chat_id,
-                                );
-                            }
-                            ProcessedEvent::ProfileRequested { chat_id, .. } => {
-                                // Reply with our profile to a request that arrived
-                                // while we were offline.
-                                reply_profile_into_chat_raw(
-                                    &cu_db, &cu_mls, &cu_identity,
-                                    cu_resp_transport.clone(), &chat_id,
-                                );
-                            }
-                            ProcessedEvent::JoinRequested { chat_id, requester_npub, token } => {
-                                if devices_token(&token) {
-                                    cu_callback.on_devices_event("inbox");
-                                } else if AlphaMessengerCore::claim_join_request(&cu_db, &chat_id, &token, &requester_npub) {
-                                    cu_callback.on_join_requested(&chat_id, &requester_npub, &token);
-                                }
-                            }
-                            ProcessedEvent::DeviceSync => cu_callback.on_devices_event("inbox"),
-                            ProcessedEvent::MemberLeaveRequested { chat_id, leaver_pubkey } => {
-                                let npub = nostr::PublicKey::from_hex(&leaver_pubkey).ok()
-                                    .and_then(|p| nostr::nips::nip19::ToBech32::to_bech32(&p).ok())
-                                    .unwrap_or(leaver_pubkey);
-                                cu_callback.on_member_leave_requested(&chat_id, &npub);
-                            }
-                            ProcessedEvent::ForkDetected { chat_id, current_epoch, incoming_epoch, author } => {
-                                tracing::warn!(
-                                    target: "MLS_DIAG",
-                                    "ForkDetected (catch-up task) chat={} cur={} incoming={} author={} — recovery will run on next start_sync",
-                                    chat_id, current_epoch, incoming_epoch, author,
-                                );
-                            }
-                            _ => {}
+                    for ev in cu_sink.deliver(events) {
+                        if let ProcessedEvent::ForkDetected { chat_id, current_epoch, incoming_epoch, author } = ev {
+                            tracing::warn!(
+                                target: "MLS_DIAG",
+                                "ForkDetected (catch-up task) chat={} cur={} incoming={} author={} — recovery will run on next start_sync",
+                                chat_id, current_epoch, incoming_epoch, author,
+                            );
                         }
                     }
                 }
@@ -10662,21 +10866,14 @@ impl AlphaMessengerCore {
         let sync_manager = Arc::clone(&self.sync_manager);
         let callback = self.callback.clone();
         let gauge = self.sync_gauge.clone();
-        let rt_events = self.event_dispatcher.clone();
+        let rt_sink = self.event_sink();
         // Pre-compute our own pubkey hex for the own-message skip
         // in the realtime listener (avoids re-computing on every event).
         // Needed inside the spawn to persist MLS storage after each successful
         // receive — without this every realtime decrypt is volatile.
         let rt_db = Arc::clone(&self.db);
-        let rt_media = Arc::clone(&self.media_pipeline);
-        let rt_avatars = self.contact_avatars_dir.clone();
-        let rt_prof_sem = Arc::clone(&self.profile_dl_sem);
         let rt_last_event = Arc::clone(&self.last_event_at);
         let rt_pending_resends = Arc::clone(&self.pending_resends);
-        // The directory is applied inline in realtime, so this scope needs its
-        // own references to the MLS session and identity.
-        let rt_mls = Arc::clone(&self.mls_session);
-        let rt_identity = Arc::clone(&self.identity);
         let rt_ring_synced = Arc::clone(&self.ring_synced);
         let rt_presence_routes = Arc::clone(&self.presence_routes);
         let rt_presence_inbox = Arc::clone(&self.presence_inbox);
@@ -10894,148 +11091,8 @@ impl AlphaMessengerCore {
                                     event_id_hex, events.len(),
                                     t_processed_ms.saturating_sub(t_relay_in_ms)
                                 );
-                                // What arrived gets its "delivered" back — one receipt per chat.
-                                send_delivered(&rt_db, &mls_session, &identity, &transport_arc, received_by_chat(&events));
-                                for ev in events {
+                                for ev in rt_sink.deliver(events) {
                                     match ev {
-                                        ProcessedEvent::DeliveredReceived { chat_id, sender_id, message_ids } => {
-                                            apply_delivered(&rt_db, &mls_session, &callback, &chat_id, &sender_id, &message_ids);
-                                        }
-                                        ProcessedEvent::NewMessage { chat_id, message, .. } => {
-                                            let json = serde_json::to_string(&message).unwrap_or_default();
-                                            let t_cb_ms = std::time::SystemTime::now()
-                                                .duration_since(std::time::UNIX_EPOCH)
-                                                .map(|d| d.as_millis()).unwrap_or(0);
-                                            tracing::info!(
-                                                target: "DELIVERY_TRACE",
-                                                "CALLBACK_MSG event_id={} chat_id={} t_ms={} total_dt_ms={}",
-                                                event_id_hex, chat_id, t_cb_ms,
-                                                t_cb_ms.saturating_sub(t_relay_in_ms)
-                                            );
-                                            rt_events.emit(CoreEvent::MessageReceived { chat_id, message_json: json });
-                                        }
-                                        // Transport directory — applied by
-                                        // the core, never surfaced outside.
-                                        ProcessedEvent::DirectoryReceived {
-                                            chat_id, sender_id, version, revision, entries,
-                                        } => {
-                                            if let Ok(gid) = hex::decode(&chat_id) {
-                                                apply_group_directory_raw(
-                                                    &rt_db, &rt_mls, &rt_identity,
-                                                    &gid, &sender_id, version, revision, &entries,
-                                                );
-                                            }
-                                        }
-                                        ProcessedEvent::SecretChatSignal { chat_id, sender_id, invite_id, step, data } => {
-                                            let ctx = secret_chat::Ctx {
-                                                db: &rt_db, mls: &rt_mls, identity: &rt_identity,
-                                                transport: &transport_arc, callback: &callback,
-                                            };
-                                            secret_chat::on_signal(&ctx, &chat_id, &sender_id, &invite_id, &step, &data);
-                                        }
-                                        ProcessedEvent::NewChat { group_id } => {
-                                            callback.on_chat_created(&group_id, "group");
-                                        }
-                                        ProcessedEvent::MemberAdded { chat_id, member } => {
-                                            callback.on_member_added(&chat_id, &member);
-                                        }
-                                        ProcessedEvent::MemberRemoved { chat_id, member } => {
-                                            callback.on_member_removed(&chat_id, &member);
-                                        }
-                                        ProcessedEvent::EpochAdvanced { chat_id, new_epoch } => {
-                                            tracing::debug!("Realtime: chat {} epoch → {}", chat_id, new_epoch);
-                                        }
-                                        ProcessedEvent::ReadSignalReceived { target_id, .. } => {
-                                            // Sender's check turns double-green the moment the
-                                            // peer's ReadSignal lands — no reload needed.
-                                            callback.on_delivery_update(&target_id, "read");
-                                        }
-                                        ProcessedEvent::ChatStateReceived { chat_id, sender_id, state, thread, age_ms } => {
-                                            tracing::info!(
-                                                target: "DELIVERY_TRACE",
-                                                "CALLBACK_CHAT_STATE event_id={} chat_id={} state={} t_ms={}",
-                                                event_id_hex, chat_id, state,
-                                                std::time::SystemTime::now()
-                                                    .duration_since(std::time::UNIX_EPOCH)
-                                                    .map(|d| d.as_millis()).unwrap_or(0)
-                                            );
-                                            let own = own_sig_raw(&identity, &chat_id);
-                                            if let Some(state) = crate::rooms::route(&own, &chat_id, &sender_id, &state) {
-                                                callback.on_chat_state(&chat_id, &sender_id, &state, &thread, age_ms);
-                                            }
-                                        }
-                                        ProcessedEvent::ProfileUpdated { sender_id, avatar_path, avatar_ref, avatar_dl_hash, cover_ref, cover_dl_hash, video_ref, video_dl_hash } => {
-                                            tracing::info!(
-                                                "Realtime: ProfileUpdated from {} avatar='{}' dl_avatar={} dl_cover={}",
-                                                sender_id, avatar_path, !avatar_ref.is_empty(), !cover_ref.is_empty(),
-                                            );
-                                            callback.on_peer_profile_updated(&sender_id);
-                                            if !avatar_ref.is_empty() || !cover_ref.is_empty() || !video_ref.is_empty() {
-                                                runtime().spawn(download_peer_profile_media(
-                                                    Arc::clone(&rt_db), Arc::clone(&rt_media), callback.clone(),
-                                                    rt_avatars.clone(), Arc::clone(&rt_prof_sem),
-                                                    sender_id.clone(), avatar_ref, avatar_dl_hash, cover_ref, cover_dl_hash,
-                                                    video_ref, video_dl_hash,
-                                                ));
-                                            }
-                                        }
-                                        ProcessedEvent::ChatMetadataUpdated { chat_id } => {
-                                            tracing::info!("Realtime: ChatMetadataUpdated for {}", chat_id);
-                                            callback.on_chat_metadata_updated(&chat_id);
-                                        }
-                                        ProcessedEvent::MemberBanned { chat_id, target_pubkey, reason } => {
-                                            if who_in_raw(&identity, &chat_id).map(|(h, _)| h) == Some(target_pubkey) {
-                                                apply_ban_raw(&rt_db, &mls_session, &chat_id, &reason);
-                                            }
-                                            callback.on_chat_metadata_updated(&chat_id);
-                                        }
-                                        ProcessedEvent::ChatDisbanded { chat_id } => {
-                                            apply_disband_raw(&rt_db, &mls_session, &chat_id);
-                                            callback.on_chat_metadata_updated(&chat_id);
-                                        }
-                                        ProcessedEvent::ChatDeletedByPeer { chat_id } => {
-                                            wipe_direct_raw(&rt_db, &mls_session, &chat_id);
-                                            callback.on_chat_metadata_updated(&chat_id);
-                                        }
-                                        ProcessedEvent::ProfileRequested { sender_id, chat_id } => {
-                                            tracing::info!(
-                                                "Realtime: ProfileRequested from {} in chat {}",
-                                                sender_id, chat_id,
-                                            );
-                                            // Member Profile Sync: reply live with our profile so
-                                            // names/avatars fill in without waiting for a restart.
-                                            reply_profile_into_chat_raw(
-                                                &rt_db, &mls_session, &identity,
-                                                (*transport_arc).clone(), &chat_id,
-                                            );
-                                        }
-                                        ProcessedEvent::RoleSyncRequested { chat_id } => {
-                                            // Pull-based role sync: owner replies with a snapshot +
-                                            // re-broadcasts current metadata (group avatar/desc) so
-                                            // a restored member pulls fresh state.
-                                            publish_role_snapshot_raw(
-                                                &rt_db, &mls_session, &identity,
-                                                (*transport_arc).clone(), &chat_id, false,
-                                            );
-                                            broadcast_current_metadata_raw(
-                                                &rt_db, &mls_session, &identity,
-                                                (*transport_arc).clone(), &chat_id,
-                                            );
-                                        }
-                                        ProcessedEvent::JoinRequested { chat_id, requester_npub, token } => {
-                                            if devices_token(&token) {
-                                                callback.on_devices_event("inbox");
-                                            } else if AlphaMessengerCore::claim_join_request(&rt_db, &chat_id, &token, &requester_npub) {
-                                                callback.on_join_requested(&chat_id, &requester_npub, &token);
-                                            }
-                                        }
-                                        ProcessedEvent::DeviceSync => callback.on_devices_event("inbox"),
-                                        ProcessedEvent::MemberLeaveRequested { chat_id, leaver_pubkey } => {
-                                            let npub = nostr::PublicKey::from_hex(&leaver_pubkey).ok()
-                                                .and_then(|p| nostr::nips::nip19::ToBech32::to_bech32(&p).ok())
-                                                .unwrap_or(leaver_pubkey);
-                                            callback.on_member_leave_requested(&chat_id, &npub);
-                                        }
                                         ProcessedEvent::ForkDetected { chat_id, current_epoch, incoming_epoch, author } => {
                                             tracing::warn!(
                                                 target: "MLS_DIAG",
@@ -11043,9 +11100,9 @@ impl AlphaMessengerCore {
                                                 chat_id, current_epoch, incoming_epoch, author,
                                             );
                                         }
+                                        // An ack for our messages: recorded here; the outbox
+                                        // is pruned by the periodic timer.
                                         ProcessedEvent::DeliveryAckReceived { chat_id, sender_id, acker_id, upto_seq } => {
-                                            // Record the ACK if it's for OUR messages.
-                                            // Our leaf in THIS chat (a persona's in an anonymous channel).
                                             let own_sig = hex::decode(&chat_id).ok()
                                                 .and_then(|g| mls_session.lock().ok().map(|m| hex::encode(m.signer_public_for(&g))))
                                                 .unwrap_or_default();
@@ -11054,39 +11111,22 @@ impl AlphaMessengerCore {
                                                 let _ = alpha_database::delivery::DeliveryRepo::record_ack(
                                                     &conn, &chat_id, &acker_id, upto_seq,
                                                 );
-                                                tracing::info!(
-                                                    target: "DELIVERY",
-                                                    "ACK_RECORDED chat={} acker={} upto_seq={}",
-                                                    chat_id, acker_id, upto_seq,
-                                                );
-                                                // Outbox prune is done by the periodic timer; no
-                                                // need to recompute here (avoids needing the member
-                                                // list under the realtime lock).
                                             }
                                         }
+                                        // A resend of our messages: queued for the resend timer,
+                                        // which batches it and keeps this path lock-free.
                                         ProcessedEvent::ResendRequested { chat_id, sender_id, requester_id: _, from_seq, to_seq } => {
-                                            // If the request is for OUR messages, queue it
-                                            // for the delivery-resend timer to fulfill (re-publish
-                                            // from our outbox). Using the in-memory queue keeps the
-                                            // realtime path lock-free and lets the timer batch.
-                                            // Our leaf in THIS chat (a persona's in an anonymous channel).
                                             let own_sig = hex::decode(&chat_id).ok()
                                                 .and_then(|g| mls_session.lock().ok().map(|m| hex::encode(m.signer_public_for(&g))))
                                                 .unwrap_or_default();
                                             if !own_sig.is_empty() && sender_id == own_sig {
                                                 if let Ok(mut q) = rt_pending_resends.lock() {
                                                     q.push((chat_id.clone(), from_seq, to_seq));
-                                                    tracing::info!(
-                                                        target: "DELIVERY",
-                                                        "RESEND_QUEUED chat={} range=[{}..{}]",
-                                                        chat_id, from_seq, to_seq,
-                                                    );
+                                                    tracing::info!(target: "DELIVERY", "RESEND_QUEUED chat={} range=[{}..{}]", chat_id, from_seq, to_seq);
                                                 }
                                             }
                                         }
-                                        ProcessedEvent::DuplicateReceived { chat_id } => {
-                                            tracing::debug!(target: "DELIVERY", "DUP (realtime) chat={}", chat_id);
-                                        }
+                                        _ => {}
                                     }
                                 }
                             }
@@ -11456,7 +11496,7 @@ impl AlphaMessengerCore {
             processed
         };
         // CRITICAL: release sync_manager BEFORE dispatching callbacks. Some
-        // callbacks re-enter core methods (broadcast_my_profile / respond_role_sync
+        // callbacks re-enter core methods (broadcast_my_profile / role sync
         // on ProfileRequested / RoleSyncRequested) which re-lock this SAME
         // std::sync::Mutex → reentrant self-deadlock = hung forever (NOT caught by
         // the fetch timeout, which is why the runtime still froze after that fix).
@@ -11468,133 +11508,15 @@ impl AlphaMessengerCore {
         drop(guard);
         tracing::warn!(target: "TRANSPORT", "CATCHUP_STEP5 callbacks start={}", processed.len());
 
-        // What arrived gets its "delivered" back — one receipt per chat.
-        send_delivered(&self.db, &self.mls_session, &self.identity, &self.transport, received_by_chat(&processed));
-        // Dispatch callbacks for processed events.
-        for event in processed {
+        // Callbacks run with no core lock held (see above).
+        for event in self.event_sink().deliver(processed) {
             match event {
-                ProcessedEvent::NewMessage { chat_id, message, .. } => {
-                    let json = serde_json::to_string(&message).unwrap_or_default();
-                    self.event_dispatcher.emit(CoreEvent::MessageReceived { chat_id, message_json: json });
-                }
-                ProcessedEvent::DeliveredReceived { chat_id, sender_id, message_ids } => {
-                    apply_delivered(&self.db, &self.mls_session, &self.callback, &chat_id, &sender_id, &message_ids);
-                }
-                // Transport directory: applied by the core, not surfaced —
-                // it is not a chat event.
-                ProcessedEvent::DirectoryReceived {
-                    chat_id, sender_id, version, revision, entries,
-                } => {
-                    if let Ok(gid) = hex::decode(&chat_id) {
-                        self.apply_group_directory(&gid, &sender_id, version, revision, &entries);
-                    }
-                }
-                ProcessedEvent::SecretChatSignal { chat_id, sender_id, invite_id, step, data } => {
-                    let ctx = secret_chat::Ctx {
-                        db: &self.db, mls: &self.mls_session, identity: &self.identity,
-                        transport: &self.transport, callback: &self.callback,
-                    };
-                    secret_chat::on_signal(&ctx, &chat_id, &sender_id, &invite_id, &step, &data);
-                }
-                ProcessedEvent::NewChat { group_id } => {
-                    self.callback.on_chat_created(&group_id, "group");
-                    // 8.8 v2 broadcast handled by Kotlin's chatCreated
-                    // collector (it calls broadcast_my_profile_now).
-                }
-                ProcessedEvent::MemberAdded { chat_id, member } => {
-                    self.callback.on_member_added(&chat_id, &member);
-                }
-                ProcessedEvent::MemberRemoved { chat_id, member } => {
-                    self.callback.on_member_removed(&chat_id, &member);
-                }
-                ProcessedEvent::EpochAdvanced { chat_id, new_epoch } => {
-                    tracing::info!("Chat {} advanced to epoch {}", chat_id, new_epoch);
-                }
-                ProcessedEvent::ReadSignalReceived { chat_id, target_id, read_at } => {
-                    tracing::info!(
-                        "ReadSignal received for message {} in chat {}: read_at={}",
-                        target_id,
-                        chat_id,
-                        read_at
-                    );
-                    // Push the read receipt to the UI so the sender's check
-                    // turns double-green immediately — without this the status
-                    // only refreshed on the next full reload (e.g. on reply).
-                    self.callback.on_delivery_update(&target_id, "read");
-                }
-                ProcessedEvent::ChatStateReceived { chat_id, sender_id, state, thread, age_ms } => {
-                    let own = self.own_sig_in(&chat_id);
-                    if let Some(state) = crate::rooms::route(&own, &chat_id, &sender_id, &state) {
-                        self.callback.on_chat_state(&chat_id, &sender_id, &state, &thread, age_ms);
-                    }
-                }
-                ProcessedEvent::ProfileUpdated { sender_id, avatar_path, avatar_ref, avatar_dl_hash, cover_ref, cover_dl_hash, video_ref, video_dl_hash } => {
-                    tracing::info!(
-                        "ProfileUpdated from {} avatar='{}' dl_avatar={} dl_cover={}",
-                        sender_id, avatar_path, !avatar_ref.is_empty(), !cover_ref.is_empty(),
-                    );
-                    self.callback.on_peer_profile_updated(&sender_id);
-                    if !avatar_ref.is_empty() || !cover_ref.is_empty() || !video_ref.is_empty() {
-                        runtime().spawn(download_peer_profile_media(
-                            Arc::clone(&self.db), Arc::clone(&self.media_pipeline), self.callback.clone(),
-                            self.contact_avatars_dir.clone(), Arc::clone(&self.profile_dl_sem),
-                            sender_id.clone(), avatar_ref, avatar_dl_hash, cover_ref, cover_dl_hash,
-                            video_ref, video_dl_hash,
-                        ));
-                    }
-                }
-                ProcessedEvent::ChatMetadataUpdated { chat_id } => {
-                    tracing::info!("ChatMetadataUpdated for chat {}", chat_id);
-                    self.callback.on_chat_metadata_updated(&chat_id);
-                }
-                ProcessedEvent::MemberBanned { chat_id, target_pubkey, reason } => {
-                    if self.own_hex_in(&chat_id) == target_pubkey {
-                        apply_ban_raw(&self.db, &self.mls_session, &chat_id, &reason);
-                    }
-                    self.callback.on_chat_metadata_updated(&chat_id);
-                }
-                ProcessedEvent::ChatDisbanded { chat_id } => {
-                    apply_disband_raw(&self.db, &self.mls_session, &chat_id);
-                    self.callback.on_chat_metadata_updated(&chat_id);
-                }
-                ProcessedEvent::ChatDeletedByPeer { chat_id } => {
-                    wipe_direct_raw(&self.db, &self.mls_session, &chat_id);
-                    self.callback.on_chat_metadata_updated(&chat_id);
-                }
-                ProcessedEvent::ProfileRequested { sender_id, chat_id } => {
-                    tracing::info!(
-                        "ProfileRequested from {} in chat {}", sender_id, chat_id,
-                    );
-                    // Respond with our current profile so the peer pulls it.
-                    if let Ok(p) = self.get_my_profile() {
-                        let _ = self.broadcast_my_profile(&p.display_name, &p.bio, &p.avatar_path);
-                    }
-                }
-                ProcessedEvent::RoleSyncRequested { chat_id } => {
-                    // Owner answers the pull-based role-sync request once.
-                    self.respond_role_sync(&chat_id);
-                }
-                ProcessedEvent::JoinRequested { chat_id, requester_npub, token } => {
-                    if devices_token(&token) {
-                        self.callback.on_devices_event("inbox");
-                    } else if Self::claim_join_request(&self.db, &chat_id, &token, &requester_npub) {
-                        self.callback.on_join_requested(&chat_id, &requester_npub, &token);
-                    }
-                }
-                ProcessedEvent::DeviceSync => self.callback.on_devices_event("inbox"),
-                ProcessedEvent::MemberLeaveRequested { chat_id, leaver_pubkey } => {
-                    let npub = nostr::PublicKey::from_hex(&leaver_pubkey).ok()
-                        .and_then(|p| nostr::nips::nip19::ToBech32::to_bech32(&p).ok())
-                        .unwrap_or(leaver_pubkey);
-                    self.callback.on_member_leave_requested(&chat_id, &npub);
-                }
                 ProcessedEvent::ForkDetected { chat_id, current_epoch, incoming_epoch, author } => {
                     tracing::warn!(
                         target: "MLS_DIAG",
                         "ForkDetected chat={} cur={} incoming={} author={} — attempting owner recovery",
                         chat_id, current_epoch, incoming_epoch, author,
                     );
-                    // Feed the reliability controller.
                     self.reliability.record_fork();
                     if let Err(e) = self.recover_group_from_fork(&chat_id) {
                         tracing::warn!(
@@ -11610,12 +11532,9 @@ impl AlphaMessengerCore {
                 ProcessedEvent::ResendRequested { chat_id, sender_id, requester_id: _, from_seq, to_seq } => {
                     self.handle_resend_request(&chat_id, &sender_id, from_seq, to_seq);
                 }
-                ProcessedEvent::DuplicateReceived { chat_id } => {
-                    tracing::debug!(target: "DELIVERY", "DUP (sync) chat={}", chat_id);
-                }
+                _ => {}
             }
         }
-
         tracing::warn!(target: "TRANSPORT", "CATCHUP_STEP6 finished count={}", count);
         self.catchup_at.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
         self.callback.on_sync_complete(count);
@@ -11742,7 +11661,7 @@ impl AlphaMessengerCore {
 
         // Create a single-member MLS group. Other members can be added later.
         let group_id = mls
-            .create_group()
+            .create_group_in(alpha_mls::HYBRID_CIPHERSUITE)
             .map_err(|e| {
                 tracing::warn!("create_group: MLS create_group failed: {}", e);
                 MessengerError::CryptoError { description: format!("failed to create MLS group: {}", e) }
@@ -11786,13 +11705,14 @@ impl AlphaMessengerCore {
 
         // Our other phones are in it from the start.
         if let Ok(me) = self.account_hex() {
-            for kp in self.own_other_device_kps() {
+            for kp in self.own_other_device_kps(alpha_mls::HYBRID_CIPHERSUITE) {
                 if let Err(e) = self.add_member_with(chat_id.clone(), me.clone(), vec![kp], true) {
                     tracing::warn!("create_group: our other phone not added: {}", e);
                 }
             }
         }
 
+        self.note_created(&chat_id, &name);
         self.callback.on_chat_created(&chat_id, "group");
         tracing::info!("create_group: done '{}' in {}ms (chat_id={})", name, t0.elapsed().as_millis(), chat_id);
 
@@ -11816,7 +11736,7 @@ impl AlphaMessengerCore {
         let (group_id, epoch) = {
             let mut mls = self.mls_session.lock()
                 .map_err(|e| MessengerError::InternalError { description: e.to_string() })?;
-            let gid = mls.create_group_as(persona)
+            let gid = mls.create_group_as(persona, alpha_mls::HYBRID_CIPHERSUITE)
                 .map_err(|e| MessengerError::CryptoError { description: format!("failed to create MLS group: {}", e) })?;
             let epoch = mls.group_info(&gid).map(|i| i.epoch).unwrap_or(0);
             (gid, epoch)
@@ -11853,6 +11773,7 @@ impl AlphaMessengerCore {
         };
         self.refresh_persona_inboxes();
 
+        self.note_created(&chat_id, &name);
         self.callback.on_chat_created(&chat_id, "group");
         tracing::info!("create_group_anonymous: channel {} owned by a persona", chat_id);
         Ok(chat_info_basic(chat_id, "group".to_string(), Some(name), epoch, created_at))
@@ -11875,7 +11796,9 @@ impl AlphaMessengerCore {
     /// can be created locally but never include anyone else.
     pub fn add_member_by_npub(&self, chat_id: String, npub_or_hex: String) -> Result<(), MessengerError> {
         let npub_or_hex = self.accept_contact_code(&npub_or_hex);
-        self.add_member_with(chat_id, npub_or_hex, Vec::new(), false)
+        self.add_member_with(chat_id.clone(), npub_or_hex.clone(), Vec::new(), false)?;
+        if let Some(hex) = parse_pubkey_hex(&npub_or_hex) { self.emit_audit(&chat_id, "add", &hex, ""); }
+        Ok(())
     }
 
     /// [`add_member_by_npub`] with the member's KeyPackage already in hand
@@ -11893,6 +11816,9 @@ impl AlphaMessengerCore {
                 .map_err(|e| MessengerError::InvalidArgument { description: format!("invalid hex pubkey: {}", e) })?
         };
 
+        if !own_device && alpha_database::group_roles::is_banned(&self.db.connection(), &chat_id, &peer_pk.to_hex()) {
+            return Err(MessengerError::InvalidArgument { description: "banned in this group".to_string() });
+        }
         // Reject self-add (degenerate) — but not another phone of ours.
         if !own_device {
             let guard = self.identity.lock()
@@ -11942,7 +11868,10 @@ impl AlphaMessengerCore {
         let rt = runtime();
         // MLS KeyPackages are ONE-TIME: a distinct unused one for each of the
         // member's phones (several groups in a row must not reuse one).
-        let kps: Vec<Vec<u8>> = if key_packages.is_empty() { self.member_key_packages(&peer_pk)? } else { key_packages };
+        // KeyPackages of the group's suite only: a member joins in the suite the group was made with.
+        let suite = self.mls_session.lock().ok().and_then(|m| m.group_ciphersuite(&group_id)).unwrap_or(alpha_mls::DEFAULT_CIPHERSUITE);
+        let key_packages: Vec<Vec<u8>> = key_packages.into_iter().filter(|kp| alpha_mls::key_package_suite(kp) == Some(suite)).collect();
+        let kps: Vec<Vec<u8>> = if key_packages.is_empty() { self.member_key_packages(&peer_pk, Some(suite))? } else { key_packages };
         let direct = {
             let conn = self.db.connection();
             ChatRepo::get(&conn, &chat_id).ok().flatten().map(|c| c.chat_type.as_str() != "group").unwrap_or(false)
@@ -12346,12 +12275,13 @@ impl AlphaMessengerCore {
             target
         };
         if target_role != alpha_messages::ROLE_MEMBER {
-            let _ = self.set_member_role(chat_id.clone(), target_hex.clone(), alpha_messages::ROLE_MEMBER.to_string());
+            let _ = self.change_member_role(chat_id.clone(), target_hex.clone(), alpha_messages::ROLE_MEMBER.to_string(), false);
         }
+        let ts = chrono::Utc::now().to_rfc3339();
         let msg = AlphaMessage::GroupBan {
-            target_pubkey: target_hex,
+            target_pubkey: target_hex.clone(),
             reason: reason.trim().chars().take(300).collect(),
-            ts: chrono::Utc::now().to_rfc3339(),
+            ts: ts.clone(),
         };
         let payload = alpha_messages::serialize(&msg)
             .map_err(|e| MessengerError::InternalError { description: e.to_string() })?;
@@ -12366,7 +12296,54 @@ impl AlphaMessengerCore {
         };
         self.publish_application_message(&group_id, epoch, ciphertext)?;
         self.persist_mls_storage();
+        {
+            let conn = self.db.connection();
+            alpha_database::group_roles::record_update(
+                &conn, &chat_id, &format!("ban:{target_hex}:{ts}"), &own_hex, "ban", &target_hex, "{}", &ts,
+            );
+            alpha_database::group_roles::set_ban(&conn, &chat_id, &target_hex, &own_hex, &reason.trim().chars().take(300).collect::<String>(), &ts);
+        }
+        self.emit_audit(&chat_id, "ban", &target_hex, "");
         self.remove_member(chat_id, leaf_index).map(|_| ())
+    }
+
+    /// Lift a ban (who may ban may lift it); every member's list follows.
+    pub fn unban_member(&self, chat_id: String, npub_or_hex: String) -> Result<(), MessengerError> {
+        let target_hex = parse_pubkey_hex(&npub_or_hex)
+            .ok_or_else(|| MessengerError::InvalidArgument { description: "invalid pubkey".to_string() })?;
+        let own_hex = self.own_hex_in(&chat_id);
+        {
+            let conn = self.db.connection();
+            let actor = alpha_database::group_roles::role_of(&conn, &chat_id, &own_hex);
+            if !alpha_messages::can_remove(&actor, alpha_messages::ROLE_MEMBER) {
+                return Err(MessengerError::InvalidArgument { description: "your role cannot lift bans".to_string() });
+            }
+            alpha_database::group_roles::clear_ban(&conn, &chat_id, &target_hex);
+        }
+        self.emit_audit(&chat_id, "unban", &target_hex, "");
+        Ok(())
+    }
+
+    /// The chat's bans as JSON `[{"npub","name","avatar_path","reason","at"}]`, newest first.
+    pub fn group_bans(&self, chat_id: String) -> String {
+        let (raw, people) = {
+            let conn = self.db.connection();
+            (alpha_database::group_roles::bans(&conn, &chat_id), group_history::known_people(&conn))
+        };
+        let mut out: Vec<serde_json::Value> = raw.into_iter().map(|(pk, rec)| {
+            let npub = nostr::PublicKey::from_hex(&pk).ok()
+                .and_then(|p| nostr::nips::nip19::ToBech32::to_bech32(&p).ok()).unwrap_or_default();
+            let (name, avatar) = people.get(&pk).map(|p| (p.0.as_str(), p.1.as_str())).unwrap_or(("", ""));
+            serde_json::json!({
+                "npub": npub,
+                "name": name,
+                "avatar_path": avatar,
+                "reason": rec.get("reason").and_then(|v| v.as_str()).unwrap_or(""),
+                "at": rec.get("at").and_then(|v| v.as_str()).unwrap_or(""),
+            })
+        }).collect();
+        out.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
+        serde_json::Value::from(out).to_string()
     }
 
     /// Our ban in this chat: `{"reason","at"}`, or "" when we are not banned.
@@ -12587,7 +12564,9 @@ impl AlphaMessengerCore {
                     continue;
                 }
             };
-            let kp_list = match rt.block_on(bridge.fetch_key_packages(&peer_pk)) {
+            let suite = self.mls_session.lock().ok().and_then(|m| m.group_ciphersuite(&group_id)).unwrap_or(alpha_mls::DEFAULT_CIPHERSUITE);
+            let kp_list = match rt.block_on(bridge.fetch_key_packages(&peer_pk))
+                .map(|l| l.into_iter().filter(|kp| alpha_mls::key_package_suite(kp) == Some(suite)).collect::<Vec<_>>()) {
                 Ok(list) if !list.is_empty() => list,
                 Ok(_) => {
                     tracing::warn!(
@@ -13079,6 +13058,12 @@ impl AlphaMessengerCore {
         npub_or_hex: String,
         role: String,
     ) -> Result<(), MessengerError> {
+        self.change_member_role(chat_id, npub_or_hex, role, true)
+    }
+
+    /// [Self::set_member_role]; [announce] = a row in the group's history (not
+    /// for the demotion a ban does first).
+    fn change_member_role(&self, chat_id: String, npub_or_hex: String, role: String, announce: bool) -> Result<(), MessengerError> {
         use nostr::nips::nip19::FromBech32;
 
         let new_role = alpha_messages::normalize_role(&role).to_string();
@@ -13115,9 +13100,10 @@ impl AlphaMessengerCore {
         };
 
         // Broadcast the control message into the group.
+        let action = format!("role_{new_role}");
         let msg = AlphaMessage::GroupRoleUpdate {
             version,
-            target_pubkey: target_hex,
+            target_pubkey: target_hex.clone(),
             role: new_role,
             ts: chrono::Utc::now().to_rfc3339(),
         };
@@ -13144,6 +13130,7 @@ impl AlphaMessengerCore {
         self.publish_application_message(&group_id, epoch, ciphertext)?;
         self.persist_mls_storage();
         tracing::info!("set_member_role: shipped v{} for chat {}", version, chat_id);
+        if announce { self.emit_audit(&chat_id, &action, &target_hex, ""); }
         // NOTE: do NOT also broadcast a full snapshot here — the incremental
         // GroupRoleUpdate above already syncs existing members. Broadcasting a
         // snapshot on every role change amplified outbound traffic (a message
@@ -13206,7 +13193,7 @@ impl AlphaMessengerCore {
 
         let msg = AlphaMessage::GroupMuteUpdate {
             version,
-            target_pubkey: target_hex,
+            target_pubkey: target_hex.clone(),
             until_ts,
             ts: chrono::Utc::now().to_rfc3339(),
         };
@@ -13228,6 +13215,7 @@ impl AlphaMessengerCore {
         };
         self.publish_application_message(&group_id, epoch, ciphertext)?;
         self.persist_mls_storage();
+        self.emit_audit(&chat_id, if until_ts > 0 { "mute" } else { "unmute" }, &target_hex, "");
         Ok(())
     }
 
@@ -13245,10 +13233,11 @@ impl AlphaMessengerCore {
     }
 
     /// The group audit log as a JSON array (newest last). Each entry:
-    /// `{id, actor, action, target, target_name, ts}`.
+    /// `{id, actor, actor_name, action, target, target_name, ts}`; our own key
+    /// reads "self" and names are the ones this phone knows.
     pub fn group_audit_log(&self, chat_id: String) -> Result<String, MessengerError> {
-        let conn = self.db.connection();
-        Ok(alpha_database::group_roles::audit_log_json(&conn, &chat_id))
+        let raw = { let conn = self.db.connection(); alpha_database::group_roles::audit_log_json(&conn, &chat_id) };
+        Ok(self.shape_audit_log(&chat_id, &raw))
     }
 
     /// Public entry point — record + broadcast a group audit event. The
@@ -13278,8 +13267,16 @@ impl AlphaMessengerCore {
     /// to the group so every member's "Recent actions" stays in sync.
     /// Best-effort: failures are logged, never bubble up to abort the action.
     fn emit_audit(&self, chat_id: &str, action: &str, target_pubkey: &str, target_name: &str) {
+        self.emit_update(chat_id, action, target_pubkey, target_name, "");
+    }
+
+    /// [Self::emit_audit] with what changed ([detail], a JSON object: a new title, ...).
+    /// A change members see is also a row of the group's history, here as everywhere.
+    fn emit_update(&self, chat_id: &str, action: &str, target_pubkey: &str, target_name: &str, detail: &str) {
         let own_hex = self.own_hex_in(chat_id);
         if own_hex.is_empty() { return; }
+        let known = if target_name.is_empty() { self.account_name(chat_id, target_pubkey) } else { String::new() };
+        let target_name = if target_name.is_empty() { known.as_str() } else { target_name };
         use sha2::Digest;
         // Who did it, by name — never our real name when we act as a persona.
         let actor_name = {
@@ -13297,11 +13294,19 @@ impl AlphaMessengerCore {
             alpha_database::group_roles::append_audit(
                 &conn, chat_id, &id, &own_hex, &actor_name, action, target_pubkey, target_name, &ts,
             );
+            if alpha_database::group_roles::shows_in_history(action) {
+                let d = alpha_database::group_roles::update_detail(&actor_name, target_name, detail);
+                alpha_database::group_roles::record_update(&conn, chat_id, &id, &own_hex, action, target_pubkey, &d, &ts);
+            }
+        }
+        if alpha_database::group_roles::shows_in_history(action) {
+            self.callback.on_chat_metadata_updated(chat_id);
         }
         let group_id = match hex::decode(chat_id) { Ok(g) => g, Err(_) => return };
         let msg = AlphaMessage::GroupAuditEntry {
             id, actor_pubkey: own_hex, actor_name, action: action.to_string(),
             target_pubkey: target_pubkey.to_string(), target_name: target_name.to_string(), ts,
+            detail: detail.to_string(),
         };
         let payload = match alpha_messages::serialize(&msg) { Ok(p) => p, Err(_) => return };
         let ciphertext = {
@@ -13360,34 +13365,18 @@ impl AlphaMessengerCore {
             reactions_mode, reactions, channel_cfg,
             ts: chrono::Utc::now().to_rfc3339(),
         };
-        self.broadcast_permissions_msg(&chat_id, msg)
+        self.broadcast_permissions_msg(&chat_id, msg)?;
+        if until_ts > 0 {
+            self.emit_update(&chat_id, "closed", "", "", &serde_json::json!({ "until": until_ts }).to_string());
+        } else {
+            self.emit_audit(&chat_id, "opened", "", "");
+        }
+        Ok(())
     }
 
-    /// Re-send the current permissions + channel settings as they are (same
-    /// version — receivers that have it ignore it, a new member takes it).
-    /// Owner only.
+    /// Re-send the current permissions + channel settings as they are. Owner only.
     fn broadcast_current_permissions(&self, chat_id: &str) {
-        let own_hex = self.own_hex_in(chat_id);
-        let msg = {
-            let conn = self.db.connection();
-            if alpha_database::group_roles::owner_of(&conn, chat_id).as_deref() != Some(own_hex.as_str()) { return; }
-            let (w, i, e) = alpha_database::group_roles::permissions(&conn, chat_id);
-            let (mode, list) = alpha_database::group_roles::reactions(&conn, chat_id);
-            // Never 0: a later real change must be strictly newer than this one.
-            let mut version = alpha_database::group_roles::perms_version(&conn, chat_id);
-            if version == 0 { version = 1; alpha_database::group_roles::set_perms_version(&conn, chat_id, 1); }
-            AlphaMessage::GroupPermissionsUpdate {
-                version,
-                who_can_write: w, who_can_invite: i, who_can_edit: e,
-                closed_until: alpha_database::group_roles::closed_until(&conn, chat_id),
-                reactions_mode: mode, reactions: list,
-                channel_cfg: alpha_database::group_roles::channel_cfg_raw(&conn, chat_id),
-                ts: chrono::Utc::now().to_rfc3339(),
-            }
-        };
-        if let Err(e) = self.broadcast_permissions_msg(chat_id, msg) {
-            tracing::warn!("broadcast_current_permissions {}: {}", chat_id, e);
-        }
+        broadcast_current_permissions_raw(&self.db, &self.mls_session, &self.identity, (*self.transport).clone(), chat_id);
     }
 
     /// Shared sender for a prepared `GroupPermissionsUpdate`.
@@ -13424,6 +13413,8 @@ impl AlphaMessengerCore {
         who_can_edit: String,
     ) -> Result<(), MessengerError> {
         let own_hex = self.own_hex_in(&chat_id);
+        let write_before = { let conn = self.db.connection(); alpha_database::group_roles::permissions(&conn, &chat_id).0 };
+        let write_now = who_can_write.clone();
         let version = {
             let conn = self.db.connection();
             // Only the owner may set group permissions.
@@ -13459,7 +13450,13 @@ impl AlphaMessengerCore {
             channel_cfg,
             ts: chrono::Utc::now().to_rfc3339(),
         };
-        self.broadcast_permissions_msg(&chat_id, msg)
+        self.broadcast_permissions_msg(&chat_id, msg)?;
+        if write_now != write_before {
+            self.emit_update(&chat_id, "perms", "", "", &serde_json::json!({ "write": write_now }).to_string());
+        } else {
+            self.emit_audit(&chat_id, "settings", "", "");
+        }
+        Ok(())
     }
 
     /// Which reactions members may put (OWNER only, like the permissions):
@@ -13491,7 +13488,9 @@ impl AlphaMessengerCore {
             reactions_mode: mode, reactions: list, channel_cfg,
             ts: chrono::Utc::now().to_rfc3339(),
         };
-        self.broadcast_permissions_msg(&chat_id, msg)
+        self.broadcast_permissions_msg(&chat_id, msg)?;
+        self.emit_audit(&chat_id, "settings", "", "");
+        Ok(())
     }
 
     // --- Channels ---
@@ -13537,6 +13536,7 @@ impl AlphaMessengerCore {
             ts: chrono::Utc::now().to_rfc3339(),
         };
         self.broadcast_permissions_msg(&chat_id, msg)?;
+        self.emit_audit(&chat_id, "settings", "", "");
         // Shown now: the members get our profile under the owner's key.
         if persona && was_hidden && !wants {
             reply_profile_into_chat_raw(&self.db, &self.mls_session, &self.identity, (*self.transport).clone(), &chat_id);
@@ -13975,6 +13975,16 @@ impl AlphaMessengerCore {
                 .map_err(|e| MessengerError::CryptoError { description: format!("key package: {}", e) })?;
             base64::engine::general_purpose::STANDARD.encode(kp)
         };
+        // The same for a group on the hybrid suite: the owner takes the one its group uses.
+        let kp_x_b64 = {
+            use base64::Engine;
+            let kp = self.mls_session.lock()
+                .map_err(|e| MessengerError::InternalError { description: e.to_string() })?
+                .generate_key_package_in(alpha_mls::HYBRID_CIPHERSUITE)
+                .and_then(|k| k.key_package_bytes())
+                .map_err(|e| MessengerError::CryptoError { description: format!("key package: {}", e) })?;
+            base64::engine::general_purpose::STANDARD.encode(kp)
+        };
         self.persist_mls_storage();
         // What we show of ourselves: our name; our photo only if we show it to everyone.
         let (name, avatar) = {
@@ -13984,9 +13994,9 @@ impl AlphaMessengerCore {
             (name, if photo_open && avatar_b64.len() <= 24 * 1024 { avatar_b64 } else { String::new() })
         };
         // Our other phones come in with this one.
-        let more: Vec<String> = self.own_other_device_kps().into_iter()
+        let more: Vec<String> = self.own_other_device_kps(alpha_mls::DEFAULT_CIPHERSUITE).into_iter()
             .map(|kp| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, kp)).collect();
-        let payload = serde_json::json!({ "token": token, "requester_npub": own_npub, "kp": kp_b64, "more": more, "name": name, "avatar": avatar })
+        let payload = serde_json::json!({ "token": token, "requester_npub": own_npub, "kp": kp_b64, "kp_x": kp_x_b64, "more": more, "name": name, "avatar": avatar })
             .to_string().into_bytes();
         let envelope = MlsEnvelope::new(MlsMessageType::JoinRequest, group_id, 0, payload);
 
@@ -14062,6 +14072,10 @@ impl AlphaMessengerCore {
     /// Idempotent per requester (a request re-processed via catch-up + realtime
     /// doesn't consume twice).
     fn claim_join_request(db: &Arc<DatabasePool>, chat_id: &str, token: &str, requester: &str) -> bool {
+        if parse_pubkey_hex(requester).is_some_and(|pk| alpha_database::group_roles::is_banned(&db.connection(), chat_id, &pk)) {
+            tracing::info!("claim_join_request: requester is banned in {}", chat_id);
+            return false;
+        }
         let key = format!("group_invite:{}:{}", chat_id, token);
         let now = chrono::Utc::now().timestamp();
         let conn = db.connection();
@@ -14143,6 +14157,7 @@ impl AlphaMessengerCore {
                 .unwrap_or_default();
             let requester_hex = req_key.rsplit(':').next().unwrap_or_default().to_string();
             std::iter::once(held.get("kp").cloned().unwrap_or_default())
+                .chain(held.get("kp_x").cloned())
                 .chain(held.get("more").and_then(|m| m.as_array()).cloned().unwrap_or_default())
                 .filter_map(|v| v.as_str().filter(|s| !s.is_empty()).and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()))
                 .filter(|kp| alpha_mls::leaf_binding::key_package_owner(kp)
@@ -14153,6 +14168,7 @@ impl AlphaMessengerCore {
 
         // Perform the real Add+Commit+Welcome (reuses the proven path).
         self.add_member_with(chat_id.clone(), requester_npub.clone(), supplied_kps, false)?;
+        if let Some(hex) = parse_pubkey_hex(&requester_npub) { self.emit_audit(&chat_id, "approved", &hex, ""); }
         {
             let conn = self.db.connection();
             let _ = KeyValueRepo::delete(&conn, &req_key);
@@ -14166,24 +14182,6 @@ impl AlphaMessengerCore {
         }
         tracing::info!("approve_join: added {} to {} (uses now {})", requester_npub, chat_id, used_count + 1);
         Ok(())
-    }
-
-    /// Reply to a `GroupRoleSyncRequest`: if WE are the owner of this group,
-    /// publish the current role snapshot once. Called from the event loop when
-    /// a `RoleSyncRequested` event is processed.
-    fn respond_role_sync(&self, chat_id: &str) {
-        let own_hex = self.own_hex_in(chat_id);
-        let is_owner = {
-            let conn = self.db.connection();
-            alpha_database::group_roles::owner_of(&conn, chat_id)
-                .map(|o| o == own_hex)
-                .unwrap_or(false)
-        };
-        if is_owner {
-            self.broadcast_role_snapshot(chat_id, false);
-            self.broadcast_current_group_metadata(chat_id);
-            self.broadcast_current_permissions(chat_id);
-        }
     }
 
     // --- Utility ---
@@ -14266,8 +14264,10 @@ impl AlphaMessengerCore {
         offset: u32,
     ) -> Result<Vec<MessageInfo>, MessengerError> {
         let conn = self.db.connection();
-        let messages = MessageRepo::get_by_chat(&conn, &chat_id, limit, offset)
+        let mut messages = MessageRepo::get_by_chat(&conn, &chat_id, limit, offset)
             .map_err(|e| MessengerError::DatabaseError { description: format!("database error: {}", e) })?;
+        drop(conn);
+        self.shape_group_updates(&chat_id, &mut messages);
         Ok(messages.into_iter().map(MessageInfo::from).collect())
     }
 
@@ -15199,7 +15199,8 @@ impl AlphaMessengerCore {
         let now = chrono::Utc::now().timestamp();
         // Accounts from before the KeyPackages were mirrored to the well-known
         // relays publish once more now, whatever the TTL says.
-        let mirror_key = format!("keypackages_mirrored_v1:{}", keys.public_key().to_hex());
+        // v2: the pool gained hybrid-suite packages, published once at once after the update.
+        let mirror_key = format!("keypackages_mirrored_v2:{}", keys.public_key().to_hex());
         let mirrored_before = {
             let conn = self.db.connection();
             KeyValueRepo::get(&conn, &mirror_key).ok().flatten().is_some()
@@ -15224,9 +15225,10 @@ impl AlphaMessengerCore {
         let kp_pool: Vec<Vec<u8>> = {
             let mls = self.mls_session.lock()
                 .map_err(|e| MessengerError::InternalError { description: e.to_string() })?;
-            let mut bag = Vec::with_capacity(POOL_SIZE);
-            for _ in 0..POOL_SIZE {
-                let kp = mls.generate_key_packages()
+            let mut bag = Vec::with_capacity(POOL_SIZE * alpha_mls::SUPPORTED_CIPHERSUITES.len());
+            for i in 0..POOL_SIZE * alpha_mls::SUPPORTED_CIPHERSUITES.len() {
+                let suite = alpha_mls::SUPPORTED_CIPHERSUITES[i % alpha_mls::SUPPORTED_CIPHERSUITES.len()];
+                let kp = mls.generate_key_package_in(suite)
                     .map_err(|e| MessengerError::CryptoError { description: format!("kp generate: {}", e) })?;
                 bag.push(kp.key_package_bytes()
                     .map_err(|e| MessengerError::CryptoError { description: format!("kp serialize: {}", e) })?);
@@ -15825,6 +15827,69 @@ fn summarize_dump(sql: &str) -> String {
 /// current version — owner-only, used to answer a role-sync request so a freshly
 /// restored member pulls the group avatar/description. Free fn (runs from the
 /// listener spawns). No-op if we're not the owner.
+/// Encrypt `msg` for the group and publish it; persists the advanced ratchet.
+fn ship_group_message_raw(
+    db: &Arc<DatabasePool>,
+    mls_session: &Arc<TrackedMutex<MlsSessionManager<openmls_rust_crypto::OpenMlsRustCrypto>>>,
+    transport: NostrRelayClient,
+    keys: nostr::Keys,
+    chat_id: &str,
+    msg: &AlphaMessage,
+    what: &'static str,
+) {
+    let payload = match alpha_messages::serialize(msg) { Ok(p) => p, Err(_) => return };
+    let group_id = match hex::decode(chat_id) { Ok(g) => g, Err(_) => return };
+    let (ciphertext, epoch, snap) = {
+        let mut mls = match mls_session.lock() { Ok(m) => m, Err(_) => return };
+        if mls.group_info(&group_id).is_none() { return; }
+        let ct = match mls.send(&group_id, &payload) { Ok(c) => c, Err(_) => return };
+        let ep = mls.group_info(&group_id).map(|i| i.epoch).unwrap_or(0);
+        (ct, ep, mls.snapshot_storage())
+    };
+    if !snap.is_empty() {
+        let conn = db.connection();
+        let _ = alpha_database::MlsStorageRepo::save_snapshot(&conn, &snap);
+    }
+    let envelope = MlsEnvelope::new(MlsMessageType::Application, group_id, epoch, ciphertext);
+    let bridge = NostrMlsBridge::new(transport);
+    runtime().spawn(async move {
+        match bridge.send_mls_message(&keys, &envelope, None, None).await {
+            Ok(eid) => tracing::info!("{} sent: event_id={}", what, eid),
+            Err(e) => tracing::warn!("{} failed: {}", what, e),
+        }
+    });
+}
+
+/// Re-send the current permissions, reactions and channel settings with the
+/// same version: members that have it ignore it, a newcomer takes it. Owner only.
+fn broadcast_current_permissions_raw(
+    db: &Arc<DatabasePool>,
+    mls_session: &Arc<TrackedMutex<MlsSessionManager<openmls_rust_crypto::OpenMlsRustCrypto>>>,
+    identity: &Arc<TrackedMutex<Option<DualIdentity>>>,
+    transport: NostrRelayClient,
+    chat_id: &str,
+) {
+    let Some((own_hex, keys)) = who_in_raw(identity, chat_id) else { return };
+    let msg = {
+        let conn = db.connection();
+        if alpha_database::group_roles::owner_of(&conn, chat_id).as_deref() != Some(own_hex.as_str()) { return; }
+        let (w, i, e) = alpha_database::group_roles::permissions(&conn, chat_id);
+        let (mode, list) = alpha_database::group_roles::reactions(&conn, chat_id);
+        // Never 0: a later real change must be strictly newer than this one.
+        let mut version = alpha_database::group_roles::perms_version(&conn, chat_id);
+        if version == 0 { version = 1; alpha_database::group_roles::set_perms_version(&conn, chat_id, 1); }
+        AlphaMessage::GroupPermissionsUpdate {
+            version,
+            who_can_write: w, who_can_invite: i, who_can_edit: e,
+            closed_until: alpha_database::group_roles::closed_until(&conn, chat_id),
+            reactions_mode: mode, reactions: list,
+            channel_cfg: alpha_database::group_roles::channel_cfg_raw(&conn, chat_id),
+            ts: chrono::Utc::now().to_rfc3339(),
+        }
+    };
+    ship_group_message_raw(db, mls_session, transport, keys, chat_id, &msg, "permissions rebroadcast");
+}
+
 fn broadcast_current_metadata_raw(
     db: &Arc<DatabasePool>,
     mls_session: &Arc<TrackedMutex<MlsSessionManager<openmls_rust_crypto::OpenMlsRustCrypto>>>,
@@ -15862,27 +15927,7 @@ fn broadcast_current_metadata_raw(
         name, description: desc, avatar_jpeg_base64: avatar_b64, avatar_hash, look, notices,
         ts: chrono::Utc::now().to_rfc3339(),
     };
-    let payload = match alpha_messages::serialize(&msg) { Ok(p) => p, Err(_) => return };
-    let group_id = match hex::decode(chat_id) { Ok(g) => g, Err(_) => return };
-    let (ciphertext, epoch) = {
-        let mut mls = match mls_session.lock() { Ok(m) => m, Err(_) => return };
-        if mls.group_info(&group_id).is_none() { return; }
-        let ct = match mls.send(&group_id, &payload) { Ok(c) => c, Err(_) => return };
-        let ep = mls.group_info(&group_id).map(|i| i.epoch).unwrap_or(0);
-        (ct, ep)
-    };
-    if let Ok(g) = mls_session.lock() {
-        let snap = g.snapshot_storage();
-        if !snap.is_empty() {
-            let conn = db.connection();
-            let _ = alpha_database::MlsStorageRepo::save_snapshot(&conn, &snap);
-        }
-    }
-    let envelope = MlsEnvelope::new(MlsMessageType::Application, group_id, epoch, ciphertext);
-    let bridge = NostrMlsBridge::new(transport);
-    runtime().spawn(async move {
-        let _ = bridge.send_mls_message(&keys, &envelope, None, None).await;
-    });
+    ship_group_message_raw(db, mls_session, transport, keys, chat_id, &msg, "metadata rebroadcast");
 }
 
 fn publish_role_snapshot_raw(
@@ -15934,34 +15979,7 @@ fn publish_role_snapshot_raw(
         roles_json,
         ts: chrono::Utc::now().to_rfc3339(),
     };
-    let payload = match alpha_messages::serialize(&msg) { Ok(p) => p, Err(_) => return };
-    let group_id = match hex::decode(chat_id) { Ok(g) => g, Err(_) => return };
-
-    let (ciphertext, epoch) = {
-        let mut mls = match mls_session.lock() { Ok(m) => m, Err(_) => return };
-        if mls.group_info(&group_id).is_none() { return; }
-        let ct = match mls.send(&group_id, &payload) { Ok(c) => c, Err(_) => return };
-        let ep = mls.group_info(&group_id).map(|i| i.epoch).unwrap_or(0);
-        (ct, ep)
-    };
-
-    // Persist the advanced ratchet so the reply survives a restart.
-    if let Ok(g) = mls_session.lock() {
-        let snap = g.snapshot_storage();
-        if !snap.is_empty() {
-            let conn = db.connection();
-            let _ = alpha_database::MlsStorageRepo::save_snapshot(&conn, &snap);
-        }
-    }
-
-    let envelope = MlsEnvelope::new(MlsMessageType::Application, group_id, epoch, ciphertext);
-    let bridge = NostrMlsBridge::new(transport);
-    runtime().spawn(async move {
-        match bridge.send_mls_message(&keys, &envelope, None, None).await {
-            Ok(eid) => tracing::info!("role snapshot reply sent: event_id={}", eid),
-            Err(e) => tracing::warn!("role snapshot reply failed: {}", e),
-        }
-    });
+    ship_group_message_raw(db, mls_session, transport, keys, chat_id, &msg, "role snapshot reply");
 }
 
 /// The look stored for a chat, raw: "" = never set, "{}" = cleared.
@@ -15970,7 +15988,7 @@ fn chat_look_raw(conn: &rusqlite::Connection, chat_id: &str) -> String {
 }
 
 /// We were banned from `chat_id`: keep only the reason, drop everything else —
-/// messages, comments and our MLS state, so nothing new can be read either.
+/// messages, history rows and our MLS state, so nothing can be read either.
 fn apply_ban_raw(
     db: &Arc<DatabasePool>,
     mls_session: &Arc<TrackedMutex<MlsSessionManager<openmls_rust_crypto::OpenMlsRustCrypto>>>,
@@ -15987,6 +16005,7 @@ fn apply_ban_raw(
     let _ = KeyValueRepo::set(&conn, &format!("banned:{}", chat_id), &record);
     let _ = KeyValueRepo::set(&conn, &format!("removed_group:{}", chat_id), "1");
     let _ = alpha_database::MessageRepo::delete_for_chat(&conn, chat_id);
+    alpha_database::group_roles::clear_bans(&conn, chat_id);
     let _ = alpha_database::MlsGroupRepo::update(&conn, chat_id, None, Some(false));
     if let Some(snap) = snapshot.filter(|s| !s.is_empty()) {
         let _ = alpha_database::MlsStorageRepo::save_snapshot(&conn, &snap);
@@ -15994,8 +16013,6 @@ fn apply_ban_raw(
     tracing::warn!("banned from {}: local content wiped", chat_id);
 }
 
-/// The owner deleted `chat_id`: drop everything, as for a ban, and keep only
-/// that it was deleted (shown in place of the chat; no names travel).
 /// A 1:1 gone for both sides: its group, history, row and the peer's link to
 /// it. Nothing is left that a later message could bring back; adding the
 /// person again starts a new chat.
@@ -16022,6 +16039,8 @@ fn wipe_direct_raw(
     tracing::warn!(target: "ACCOUNT", "1:1 {} deleted for both sides", chat_id);
 }
 
+/// The owner deleted `chat_id`: drop everything, as for a ban, and keep only
+/// that it was deleted (shown in place of the chat; no names travel).
 fn apply_disband_raw(
     db: &Arc<DatabasePool>,
     mls_session: &Arc<TrackedMutex<MlsSessionManager<openmls_rust_crypto::OpenMlsRustCrypto>>>,
@@ -16037,6 +16056,7 @@ fn apply_disband_raw(
     let _ = KeyValueRepo::set(&conn, &format!("banned:{}", chat_id), &record);
     let _ = KeyValueRepo::set(&conn, &format!("removed_group:{}", chat_id), "1");
     let _ = alpha_database::MessageRepo::delete_for_chat(&conn, chat_id);
+    alpha_database::group_roles::clear_bans(&conn, chat_id);
     let _ = alpha_database::MlsGroupRepo::update(&conn, chat_id, None, Some(false));
     if let Some(snap) = snapshot.filter(|s| !s.is_empty()) {
         let _ = alpha_database::MlsStorageRepo::save_snapshot(&conn, &snap);

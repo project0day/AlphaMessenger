@@ -50,6 +50,13 @@ fn read_message_row(row: &rusqlite::Row<'_>) -> std::result::Result<Message, rus
     })
 }
 
+/// A `group_updates` row in the shape of [MESSAGE_COLUMNS]: merged into a chat's
+/// history as a [MessageType::GroupUpdate], its parts as JSON in `content`.
+const GROUP_UPDATE_COLUMNS: &str = "\
+    id, chat_id, actor, 'group_update', \
+    json_object('a', action, 't', target, 'd', json(CASE WHEN json_valid(detail) THEN detail ELSE '{}' END)), \
+    NULL, NULL, NULL, NULL, created_at, NULL, 0, NULL, NULL, 0, NULL";
+
 /// Full column list for SELECT queries on the messages table.
 const MESSAGE_COLUMNS: &str = "\
     id, chat_id, sender_id, msg_type, content, reply_to, media_ref, \
@@ -516,6 +523,7 @@ impl MessageRepo {
     /// so a future incoming message re-creates a fresh (empty) dialog.
     pub fn delete_for_chat(conn: &Connection, chat_id: &str) -> Result<u64> {
         let changes = conn.execute("DELETE FROM messages WHERE chat_id = ?1", params![chat_id])?;
+        conn.execute("DELETE FROM group_updates WHERE chat_id = ?1", params![chat_id])?;
         Ok(changes as u64)
     }
 
@@ -534,6 +542,18 @@ impl MessageRepo {
         )?;
         let res = stmt.query_row(params![chat_id], |row| read_message_row(row)).optional()?;
         Ok(res)
+    }
+
+    /// The newest row of a group's history, as a [MessageType::GroupUpdate];
+    /// `skip_membership` leaves out joins and leaves (a channel's list preview).
+    pub fn latest_group_update(conn: &Connection, chat_id: &str, skip_membership: bool) -> Result<Option<Message>> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM group_updates
+             WHERE chat_id = ?1 AND (?2 = 0 OR action NOT IN ('join', 'leave', 'add', 'approved'))
+             ORDER BY created_at DESC LIMIT 1",
+            GROUP_UPDATE_COLUMNS
+        ))?;
+        Ok(stmt.query_row(params![chat_id, skip_membership as i32], |row| read_message_row(row)).optional()?)
     }
 
     /// Like [`latest_in_chat`] but skipping messages whose id (album items:
@@ -698,6 +718,129 @@ impl MessageRepo {
         Ok(n)
     }
 
+    /// Reactions others put on my messages that I have not seen yet: how many, and
+    /// the newest one's emoji (for the chat list).
+    pub fn unread_reactions(conn: &Connection, chat_id: &str, me: &str) -> Result<(i64, Option<String>)> {
+        conn.query_row(
+            "SELECT COUNT(*),
+                    (SELECT r2.content FROM messages r2 JOIN messages t2 ON t2.id = r2.reply_to
+                      WHERE r2.chat_id = ?1 AND r2.msg_type = 'reaction' AND r2.sender_id NOT IN ('self', ?2)
+                        AND r2.read_at IS NULL AND r2.is_deleted = 0 AND t2.sender_id = 'self' AND t2.is_deleted = 0
+                        AND t2.chat_id = r2.chat_id AND t2.msg_type NOT IN ('reaction', 'delete', 'edit', 'read_signal')
+                        AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = t2.id)
+                      ORDER BY r2.created_at DESC LIMIT 1)
+             FROM messages r JOIN messages t ON t.id = r.reply_to
+             WHERE r.chat_id = ?1 AND r.msg_type = 'reaction' AND r.sender_id NOT IN ('self', ?2)
+               AND r.read_at IS NULL AND r.is_deleted = 0 AND t.sender_id = 'self' AND t.is_deleted = 0
+               AND t.chat_id = r.chat_id AND t.msg_type NOT IN ('reaction', 'delete', 'edit', 'read_signal')
+               AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = t.id)",
+            params![chat_id, me],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(Into::into)
+    }
+
+    /// The newest reaction on my messages I have not seen: (reaction id, who, emoji,
+    /// the message's text, the message's type).
+    pub fn latest_unread_reaction(conn: &Connection, chat_id: &str, me: &str) -> Result<Option<(String, String, String, Option<String>, String)>> {
+        conn.query_row(
+            "SELECT r.id, r.sender_id, r.content, t.content, t.msg_type
+             FROM messages r JOIN messages t ON t.id = r.reply_to
+             WHERE r.chat_id = ?1 AND r.msg_type = 'reaction' AND r.sender_id NOT IN ('self', ?2)
+               AND r.read_at IS NULL AND r.is_deleted = 0 AND r.content IS NOT NULL
+               AND t.sender_id = 'self' AND t.is_deleted = 0
+               AND t.chat_id = r.chat_id AND t.msg_type NOT IN ('reaction', 'delete', 'edit', 'read_signal')
+               AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = t.id)
+             ORDER BY r.created_at DESC LIMIT 1",
+            params![chat_id, me],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        ).optional().map_err(Into::into)
+    }
+
+    /// My messages in a chat carrying a reaction I have not seen, oldest first.
+    pub fn unread_reaction_targets(conn: &Connection, chat_id: &str, me: &str) -> Result<Vec<String>> {
+        let mut stmt = conn.prepare(
+            "SELECT t.id FROM messages r JOIN messages t ON t.id = r.reply_to
+             WHERE r.chat_id = ?1 AND r.msg_type = 'reaction' AND r.sender_id NOT IN ('self', ?2)
+               AND r.read_at IS NULL AND r.is_deleted = 0 AND t.sender_id = 'self' AND t.is_deleted = 0
+               AND t.chat_id = r.chat_id AND t.msg_type NOT IN ('reaction', 'delete', 'edit', 'read_signal')
+               AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = t.id)
+             GROUP BY t.id ORDER BY MIN(t.created_at) ASC",
+        )?;
+        let rows = stmt.query_map(params![chat_id, me], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    /// The reactions on these messages of mine are seen.
+    pub fn mark_reactions_seen(conn: &Connection, chat_id: &str, message_ids: &[String]) -> Result<usize> {
+        let now = now_rfc3339();
+        let mut n = 0;
+        for id in message_ids {
+            n += conn.execute(
+                "UPDATE messages SET read_at = ?1
+                 WHERE chat_id = ?2 AND reply_to = ?3 AND msg_type = 'reaction'
+                   AND read_at IS NULL AND sender_id != 'self'",
+                params![now, chat_id, id],
+            )?;
+        }
+        Ok(n)
+    }
+
+    /// The oldest unread incoming message of a chat: where its unread part begins.
+    pub fn first_unread_incoming(conn: &Connection, chat_id: &str) -> Result<Option<String>> {
+        conn.query_row(
+            "SELECT id FROM messages
+             WHERE chat_id = ?1 AND read_at IS NULL AND sender_id != 'self' AND is_deleted = 0
+               AND msg_type NOT IN ('reaction', 'delete', 'edit', 'read_signal')
+               AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.id)
+             ORDER BY created_at ASC LIMIT 1",
+            params![chat_id],
+            |row| row.get(0),
+        ).optional().map_err(Into::into)
+    }
+
+    /// Unread messages that call on me, oldest first: they name me (`@token`, as the
+    /// composer writes a mention) or answer a message of mine.
+    pub fn unread_mention_ids(conn: &Connection, chat_id: &str, token: &str) -> Result<Vec<String>> {
+        let mut stmt = conn.prepare(
+            "SELECT m.id, m.content,
+                    EXISTS (SELECT 1 FROM messages t WHERE t.id = m.reply_to AND t.sender_id = 'self')
+             FROM messages m
+             WHERE m.chat_id = ?1 AND m.read_at IS NULL AND m.sender_id != 'self' AND m.is_deleted = 0
+               AND m.msg_type NOT IN ('reaction', 'delete', 'edit', 'read_signal')
+               AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = m.id)
+               AND (instr(COALESCE(m.content, ''), '@') > 0
+                    OR EXISTS (SELECT 1 FROM messages t WHERE t.id = m.reply_to AND t.sender_id = 'self'))
+             ORDER BY m.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![chat_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, bool>(2)?))
+        })?;
+        let mut ids = Vec::new();
+        for row in rows {
+            let (id, content, answers_me) = row?;
+            if answers_me || names_me(content.as_deref().unwrap_or(""), token) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// How a message calls on me: "mention" when it names me (`@token`), "reply" when
+    /// it answers a message of mine, None otherwise.
+    pub fn calls_on_me(conn: &Connection, message_id: &str, token: &str) -> Result<Option<&'static str>> {
+        let row = conn.query_row(
+            "SELECT m.content, EXISTS (SELECT 1 FROM messages t WHERE t.id = m.reply_to AND t.sender_id = 'self')
+             FROM messages m WHERE m.id = ?1 AND m.sender_id != 'self'",
+            params![message_id],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
+        ).optional()?;
+        Ok(row.and_then(|(content, answers_me)| {
+            if names_me(content.as_deref().unwrap_or(""), token) { Some("mention") }
+            else if answers_me { Some("reply") }
+            else { None }
+        }))
+    }
+
     /// Ids of incoming, not-yet-read, real messages in a chat. Used to emit
     /// per-message ReadSignals back to the sender when the chat is opened.
     pub fn unread_incoming_ids(conn: &Connection, chat_id: &str, through: Option<&str>) -> Result<Vec<String>> {
@@ -732,10 +875,13 @@ impl MessageRepo {
             let rows = stmt.query_map(params![chat_id, through], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        // A reaction is seen when the message it is on is on screen (mark_reactions_seen);
+        // only "read it all" takes them along.
         let n = conn.execute(
             "UPDATE messages SET read_at = ?1
              WHERE chat_id = ?2 AND read_at IS NULL AND sender_id != 'self'
-               AND (?3 IS NULL OR created_at <= (SELECT created_at FROM messages WHERE id = ?3))",
+               AND (?3 IS NULL OR (msg_type != 'reaction'
+                    AND created_at <= (SELECT created_at FROM messages WHERE id = ?3)))",
             params![now, chat_id, through],
         )?;
         let start = chrono::Utc::now();
@@ -871,7 +1017,8 @@ impl MessageRepo {
     /// first): the window a jump to it must load. None when it is not in the chat.
     pub fn rank_from_newest(conn: &Connection, chat_id: &str, message_id: &str) -> Result<Option<u32>> {
         let at: Option<String> = conn.query_row(
-            "SELECT created_at FROM messages WHERE id = ?1 AND chat_id = ?2 AND is_deleted = 0",
+            "SELECT created_at FROM messages WHERE id = ?1 AND chat_id = ?2 AND is_deleted = 0
+             UNION ALL SELECT created_at FROM group_updates WHERE id = ?1 AND chat_id = ?2",
             params![message_id, chat_id],
             |r| r.get(0),
         ).optional()?;
@@ -885,7 +1032,12 @@ impl MessageRepo {
             params![chat_id, at],
             |r| r.get(0),
         )?;
-        Ok(Some(n as u32))
+        let updates: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM group_updates WHERE chat_id = ?1 AND created_at > ?2",
+            params![chat_id, at],
+            |r| r.get(0),
+        )?;
+        Ok(Some((n + updates) as u32))
     }
 
     pub fn get_by_chat(
@@ -907,10 +1059,12 @@ impl MessageRepo {
                       AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.id)
                       AND NOT (msg_type IN ('reaction', 'edit', 'delete') AND reply_to IS NOT NULL
                                AND EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.reply_to))
+                    UNION ALL
+                    SELECT {} FROM group_updates WHERE chat_id = ?1
                     ORDER BY created_at DESC
                     LIMIT ?2 OFFSET ?3
                  ) ORDER BY created_at ASC",
-                MESSAGE_COLUMNS
+                MESSAGE_COLUMNS, GROUP_UPDATE_COLUMNS
             ),
         )?;
 
@@ -3605,5 +3759,36 @@ mod countdown_tests {
         let ten = before.timestamp_millis() + 10_000;
         assert!((ten..ten + 2_000).contains(&due), "due ten seconds after the send: {due}");
         assert_eq!(MessageRepo::start_own_countdown(&conn, "m").unwrap(), 0, "a countdown starts once");
+    }
+}
+
+/// Whether [text] names me: `@token` as a whole word, case aside (as the composer writes
+/// a mention: a longer name that starts with mine is someone else).
+pub fn names_me(text: &str, token: &str) -> bool {
+    if token.is_empty() || !text.contains('@') {
+        return false;
+    }
+    let text: Vec<char> = text.to_lowercase().chars().collect();
+    let want: Vec<char> = std::iter::once('@').chain(token.to_lowercase().chars()).collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    (0..text.len()).any(|i| {
+        text[i..].starts_with(&want)
+            && (i == 0 || !(word(text[i - 1]) || text[i - 1] == '.' || text[i - 1] == '@'))
+            && text.get(i + want.len()).map_or(true, |&c| !word(c))
+    })
+}
+
+#[cfg(test)]
+mod names_me_tests {
+    use super::names_me;
+
+    #[test]
+    fn whole_word_only() {
+        assert!(names_me("hi @Alex!", "Alex"));
+        assert!(names_me("@alex", "Alex"));
+        assert!(!names_me("hi @Alexander", "Alex"));
+        assert!(!names_me("mail a@Alex", "Alex"));
+        assert!(!names_me("no mention", "Alex"));
+        assert!(!names_me("@Alex", ""));
     }
 }

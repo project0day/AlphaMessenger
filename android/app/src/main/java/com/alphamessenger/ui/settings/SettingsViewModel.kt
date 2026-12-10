@@ -119,6 +119,8 @@ data class SettingsUiState(
     val typingIndicatorsEnabled: Boolean = true,
     /** Notification preview: "full" (name+text) | "name" | "none". */
     val notifPreview: String = "full",
+    /** A card when someone reacts to my message. */
+    val notifReactions: Boolean = true,
 
     // --- UI state ---
     val isLoading: Boolean = false,
@@ -127,12 +129,16 @@ data class SettingsUiState(
 
 // --- DataStore preference keys ---
 
+/** DataStore key of the reaction notifications switch; the sync service reads it too. */
+const val NOTIF_REACTIONS_KEY = "notif_reactions"
+
 private object Prefs {
     val TOR_ENABLED = booleanPreferencesKey("tor_enabled")
     val TYPING_INDICATORS = booleanPreferencesKey("typing_indicators")
     val DISPLAY_NAME = stringPreferencesKey("display_name")
     val STATUS_MESSAGE = stringPreferencesKey("status_message")
     val NOTIF_PREVIEW = stringPreferencesKey("notif_preview")
+    val NOTIF_REACTIONS = booleanPreferencesKey(NOTIF_REACTIONS_KEY)
 }
 
 // --- SettingsViewModel — full DataStore persistence for all toggles ---
@@ -330,7 +336,8 @@ class SettingsViewModel @Inject constructor(
             typingIndicators = prefs[Prefs.TYPING_INDICATORS] ?: true,
             displayName = prefs[Prefs.DISPLAY_NAME] ?: "",
             statusMessage = prefs[Prefs.STATUS_MESSAGE] ?: "",
-            notifPreview = prefs[Prefs.NOTIF_PREVIEW] ?: "full"
+            notifPreview = prefs[Prefs.NOTIF_PREVIEW] ?: "full",
+            notifReactions = prefs[Prefs.NOTIF_REACTIONS] ?: true,
         )
     }
 
@@ -339,7 +346,8 @@ class SettingsViewModel @Inject constructor(
         val typingIndicators: Boolean,
         val displayName: String,
         val statusMessage: String,
-        val notifPreview: String
+        val notifPreview: String,
+        val notifReactions: Boolean = true,
     )
 
     // --- Combined UI state ---
@@ -379,6 +387,7 @@ class SettingsViewModel @Inject constructor(
             torEnabled = prefs.torEnabled,
             typingIndicatorsEnabled = prefs.typingIndicators,
             notifPreview = prefs.notifPreview,
+            notifReactions = prefs.notifReactions,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -514,6 +523,10 @@ class SettingsViewModel @Inject constructor(
     // --- Privacy toggles ---
 
     /** Notification preview: "full" (name+text) | "name" | "none". */
+    fun setNotifReactions(on: Boolean) {
+        viewModelScope.launch { dataStore.edit { it[Prefs.NOTIF_REACTIONS] = on } }
+    }
+
     fun setNotifPreview(mode: String) {
         viewModelScope.launch {
             dataStore.edit { it[Prefs.NOTIF_PREVIEW] = mode }
