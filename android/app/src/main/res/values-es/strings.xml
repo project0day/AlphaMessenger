@@ -1015,8 +1015,8 @@ Nostr se usa como transporte.</string>
     <string name="chat_clear_cache">Eliminar de la caché</string>
     <string name="chat_show_less">Mostrar menos</string>
     <string name="chat_show_more">Mostrar todo</string>
-    <string name="chat_date_this_year">%1$s, %2$d de %3$s</string>
-    <string name="chat_date_with_year">%1$s, %2$d de %3$s %4$d</string>
+    <string name="chat_date_this_year">%2$d de %3$s</string>
+    <string name="chat_date_with_year">%2$d de %3$s de %4$d</string>
     <string-array name="chat_weekdays_short">
         <item>lun</item>
         <item>mar</item>

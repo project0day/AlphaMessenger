@@ -1032,8 +1032,8 @@ Nostr используется как транспорт.</string>
     <string name="chat_clear_cache">Удалить из кэша</string>
     <string name="chat_show_less">Свернуть</string>
     <string name="chat_show_more">Показать полностью</string>
-    <string name="chat_date_this_year">%1$s, %2$d %3$s</string>
-    <string name="chat_date_with_year">%1$s, %2$d %3$s %4$d</string>
+    <string name="chat_date_this_year">%2$d %3$s</string>
+    <string name="chat_date_with_year">%2$d %3$s %4$d</string>
     <string-array name="chat_weekdays_short">
         <item>Пн</item>
         <item>Вт</item>
@@ -2988,6 +2988,7 @@ Nostr используется как транспорт.</string>
     <string name="chat_panels_blur">Размытие стекла</string>
     <string name="chat_panels_haze">Дымка</string>
     <string name="chat_panels_opacity">Прозрачность стекла</string>
+    <string name="chat_menu_opacity">Плотность меню сообщения</string>
     <string name="chat_panels_preview_msg">Смотри, тает в дымке</string>
     <string name="chat_panels_preview_name">Daniel</string>
     <string name="chat_panels_preview_online">в сети</string>

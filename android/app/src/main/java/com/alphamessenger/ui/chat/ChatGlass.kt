@@ -53,7 +53,18 @@ object ChatPanels {
     /** How much of the panel colour lies over the blur, 0.2–0.9. */
     var opacity by mutableFloatStateOf(0.55f)
         private set
+    /** How solid the message menu is, 0.3–1; NaN = the theme's own. */
+    var menuOpacity by mutableFloatStateOf(Float.NaN)
+        private set
     private var loaded = false
+
+    /** [menuOpacity] resolved for a dark or a light theme. */
+    fun menuOpacity(dark: Boolean): Float = menuOpacity.takeUnless { it.isNaN() } ?: if (dark) 0.55f else 0.74f
+
+    fun setMenuOpacity(ctx: Context, v: Float) {
+        menuOpacity = v
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat("menu_opacity", v).apply()
+    }
 
     fun load(ctx: Context) {
         if (loaded) return
@@ -63,6 +74,7 @@ object ChatPanels {
         blur = p.getFloat("blur", 18f)
         haze = p.getFloat("haze", 0.8f)
         opacity = p.getFloat("opacity", 0.55f)
+        menuOpacity = p.getFloat("menu_opacity", Float.NaN)
     }
 
     fun set(ctx: Context, floating: Boolean = this.floating, blur: Float = this.blur, haze: Float = this.haze, opacity: Float = this.opacity) {

@@ -1014,8 +1014,8 @@ Nostr is used as transport.</string>
     <string name="chat_clear_cache">Delete from cache</string>
     <string name="chat_show_less">Show less</string>
     <string name="chat_show_more">Show more</string>
-    <string name="chat_date_this_year">%1$s, %2$d %3$s</string>
-    <string name="chat_date_with_year">%1$s, %2$d %3$s %4$d</string>
+    <string name="chat_date_this_year">%3$s %2$d</string>
+    <string name="chat_date_with_year">%3$s %2$d, %4$d</string>
     <string-array name="chat_weekdays_short">
         <item>Mon</item>
         <item>Tue</item>
@@ -2930,6 +2930,7 @@ Nostr is used as transport.</string>
     <string name="chat_panels_blur">Glass blur</string>
     <string name="chat_panels_haze">Haze</string>
     <string name="chat_panels_opacity">Glass opacity</string>
+    <string name="chat_menu_opacity">Message menu opacity</string>
     <string name="chat_panels_preview_msg">Look, it melts into the haze</string>
     <string name="chat_panels_preview_name">Daniel</string>
     <string name="chat_panels_preview_online">online</string>

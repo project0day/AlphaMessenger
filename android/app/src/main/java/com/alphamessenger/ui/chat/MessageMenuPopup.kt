@@ -110,7 +110,9 @@ fun MessageMenuPopup(
     val appear by animateFloatAsState(if (shown) 1f else 0f, tween(170), label = "menuAppear")
 
     val dark = colors.bgSecondary.luminance() <= 0.5f
-    val tint = colors.bgSecondary.copy(alpha = if (dark) 0.55f else 0.74f)
+    ChatPanels.load(androidx.compose.ui.platform.LocalContext.current)
+    val tint = colors.bgSecondary.copy(alpha = ChatPanels.menuOpacity(dark))
+    val dimAlpha = ChatPanels.menuOpacity.takeUnless { it.isNaN() } ?: 0.78f
     val edge = Color.White.copy(alpha = if (dark) 0.10f else 0.35f)
     val cardShape = RoundedCornerShape(20.dp)
     val statusTop = WindowInsets.statusBars.getTop(density)
@@ -145,7 +147,7 @@ fun MessageMenuPopup(
                         // Opened straight on the emoji: no actions were measured, so a set height.
                         .then(if (keepSize) Modifier.height(if (cardHeight > 0) with(density) { cardHeight.toDp() } else 360.dp) else Modifier)
                         .onSizeChanged { if (!keepSize) cardHeight = it.height }
-                        .glassPanel(haze, cardShape, tint = tint, backdrop = colors.bgChat, blur = 22.dp)
+                        .glassPanel(haze, cardShape, tint = tint, backdrop = colors.bgChat, blur = 22.dp, dimAlpha = dimAlpha)
                         .clip(cardShape)
                         .border(1.dp, edge, cardShape)
                         .graphicsLayer { alpha = appear; scaleX = 0.94f + 0.06f * appear; scaleY = 0.94f + 0.06f * appear },

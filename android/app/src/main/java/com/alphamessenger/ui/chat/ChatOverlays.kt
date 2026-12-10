@@ -54,6 +54,13 @@ class ChatOverlays {
     var jumpRequest by mutableStateOf<String?>(null)
     /** The pending jump opens the chat at its first unread: top-aligned, at once, no highlight. */
     var jumpOpensUnread = false
+    /** Where the chat was left, read with its first rows; null once the list stands there or it is gone. */
+    var leftAt: ChatScrollMemory.Spot? = null
+    var leftAtRead = false
+    /** The chat opens where it was left: the first fill does not pin it to the newest. */
+    var opensWhereLeft = false
+    /** The message whose history date the floating date covers (that date hides). */
+    var stuckDateId by mutableStateOf<String?>(null)
     /** A picked place, waiting for "send". */
     var pendingLocation by mutableStateOf<LocationData?>(null)
     /** A channel post's author card (the channel speaks, not a person). */

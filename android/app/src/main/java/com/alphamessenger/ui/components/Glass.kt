@@ -113,6 +113,8 @@ fun Modifier.glassPanel(
     blur: Dp = 24.dp,
     /** Draw on below the panel's own bounds (e.g. under the navigation bar). */
     extendBottom: Dp = 0.dp,
+    /** How much of [backdrop] covers the content when the glass is dimmed, not frosted. */
+    dimAlpha: Float = 0.78f,
 ): Modifier = composed {
     GlassPrefs.load(androidx.compose.ui.platform.LocalContext.current)
     val node = remember {
@@ -173,7 +175,7 @@ fun Modifier.glassPanel(
                     drawRect(tint, size = full)
                 } else if (GlassPrefs.dim) {
                     // Dimmed: the content shows through, darkened by the panel's colour.
-                    drawRect(backdrop.copy(alpha = 0.78f), size = full)
+                    drawRect(backdrop.copy(alpha = dimAlpha), size = full)
                 } else {
                     // No live blur (switched off, or an old Android): a solid panel.
                     drawRect(backdrop, size = full)

@@ -207,6 +207,7 @@ import com.alphamessenger.ui.theme.bgBrush
 import com.alphamessenger.ui.theme.themeBackground
 import com.alphamessenger.ui.theme.AlphaTheme
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import androidx.lifecycle.coroutineScope
 
@@ -1144,7 +1145,10 @@ fun ChatScreen(
         if (isInitialFill) {
             // Unread waiting: the list opens at it instead (ChatAttentionLayer).
             val opensAtUnread = focusMessageId == null && viewModel.attention.value?.unreadFrom != null
-            if (!opensAtUnread && (focusMessageId == null || viewModel.focusShown == focusMessageId)) ScrollCoordinator.execute(listState, ScrollIntent.PinToBottom)
+            // Opened where the reader left it (ChatScrollMemory): the list already stands there.
+            if (overlays.opensWhereLeft) followBottom = false
+            else if (!opensAtUnread && (focusMessageId == null || viewModel.focusShown == focusMessageId))
+                ScrollCoordinator.execute(listState, ScrollIntent.PinToBottom)
             return@LaunchedEffect
         }
         // Skip spurious re-triggers (same newest message).
@@ -1681,6 +1685,10 @@ fun ChatScreen(
                 }
                 .let { list -> savedTag?.let { t -> state.taggedMessages ?: list.filter { t in it.myReactions } } ?: list }
                 .let { list -> if (state.isGroup && MessageFilters.words.isNotEmpty()) list.filterNot { MessageFilters.hides(it) } else list }
+            ChatScrollMemory.openWhereLeft(
+                chatCtx, viewModel.scrollKey(chatId), overlays, listState, rendered, typingLead, state.historyFresh,
+                skip = focusMessageId != null || scheduledMode || savedTag != null || viewModel.attention.value?.let { it.chatId == chatId && it.unreadFrom != null } == true,
+            )
             // Assistant: a reversed list keeps its bottom still, so a growing answer pushes
             // its own start up and away. Once that start reaches the top, the row above it
             // is placed in the measure pass itself (no correction a frame later), so the
@@ -1833,6 +1841,7 @@ fun ChatScreen(
                     jumpRequest = focusMessageId.substringBefore("#al")
                 }
             }
+            if (!scheduledMode) RememberChatScroll(viewModel.scrollKey(chatId), listState, state.historyFresh && jumpRequest == null && rendered.isNotEmpty() && savedTag == null && overlays.leftAt == null)
             // A tap on a link or hashtag in any text of a message (captions too).
             val screenEntityTap: (com.alphamessenger.ui.chat.text.TextEntity) -> Unit = remember {
                 { e ->
@@ -2007,7 +2016,7 @@ fun ChatScreen(
                     // Their height lets the avatar layer find where the bubble row starts.
                     MessageHeadDividers(viewModel, msg.id, showDateDivider, colors) {
                         val day = MessageDayClassifier.label(msg.timestamp, dayLabels)
-                        DateDivider(label = if (scheduledMode) stringResource(R.string.schedule_divider, day) else day, colors = colors)
+                        DateDivider(label = if (scheduledMode) stringResource(R.string.schedule_divider, day) else day, colors = colors, id = msg.id, overlays = overlays)
                     }
                     if (msg.assistantThinking != null) {
                         com.alphamessenger.assistant.AssistantThinkingRow(msg.assistantThinking, colors)
@@ -2329,34 +2338,8 @@ fun ChatScreen(
                 modifier = Modifier.align(Alignment.BottomEnd),
             )
 
- // --- Floating sticky date badge ---
-            // Shows the day of the TOPMOST visible message. reverseLayout=true → the
-            // visually-top item is the LARGEST visible index. Appears while scrolling,
-            // fades out shortly after the scroll settles. NOT a LazyColumn item → it
-            // never scrolls with content and never duplicates an in-list divider.
-            val topDateLabel by remember(rendered, typingLead) {
-                derivedStateOf {
-                    val topIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
-                    topIdx?.let { rendered.getOrNull(it - typingLead)?.timestamp }?.let { MessageDayClassifier.label(it, dayLabels) }.orEmpty()
-                }
-            }
-            var dateBadgeVisible by remember { mutableStateOf(false) }
-            LaunchedEffect(listState.isScrollInProgress) {
-                if (listState.isScrollInProgress) {
-                    dateBadgeVisible = true
-                } else {
-                    kotlinx.coroutines.delay(1000)
-                    dateBadgeVisible = false
-                }
-            }
-            androidx.compose.animation.AnimatedVisibility(
-                visible = dateBadgeVisible && topDateLabel.isNotBlank(),
-                enter = androidx.compose.animation.fadeIn(),
-                exit = androidx.compose.animation.fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = chatTopPad + 8.dp),
-            ) {
-                FloatingDateBadge(label = topDateLabel, colors = colors)
-            }
+            // The day at the top while scrolling; it takes the place of the in-list date it reaches.
+            if (!scheduledMode) FloatingDate(listState, rendered, typingLead, dayLabels, overlays, chatTopPad + 8.dp, colors, Modifier.align(Alignment.TopCenter))
                 if (roundRec.recording) {
                     com.alphamessenger.ui.chat.round.RoundRecordOverlay(roundRec, colors)
                 }
@@ -3619,51 +3602,120 @@ private fun ChatMenuRow(
     }
 }
 
-// --- Date divider — small chip in the middle ---
+// --- Dates: one pill in the history and over it ---
 
-/** Floating sticky date badge — a centered glass pill that hovers
- *  just under the TopBar showing the current day while the user scrolls history. */
+/** Space above and below a date in the history. */
+private val DATE_ROW_PAD = 8.dp
+
+/** A day's date: white on a service tint, as every other service line of the chat. */
 @Composable
-private fun FloatingDateBadge(label: String, colors: AlphaColorScheme) {
-    Box(
-        modifier = Modifier
-            .shadow(4.dp, RoundedCornerShape(50))
-            .clip(RoundedCornerShape(50))
-            .background(colors.bgTertiary)
-            .padding(horizontal = 14.dp, vertical = 5.dp),
-    ) {
-        Text(
-            text = label,
-            color = colors.textSecondary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-        )
-    }
+private fun DatePill(label: String, colors: AlphaColorScheme) {
+    val tint = if (colors.bgChat.luminance() > 0.5f) Color.Black.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.14f)
+    val (bg, fg) = serviceChip(tint, Color.White)
+    Text(
+        text = label,
+        color = fg,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 10.dp, vertical = 4.dp),
+    )
 }
 
+/** The date above a day's first message; hidden while the floating date stands in its place. */
 @Composable
-private fun DateDivider(label: String, colors: AlphaColorScheme) {
+private fun DateDivider(label: String, colors: AlphaColorScheme, id: String, overlays: ChatOverlays) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
+            .padding(vertical = DATE_ROW_PAD)
+            .graphicsLayer { alpha = if (overlays.stuckDateId == id) 0f else 1f },
         horizontalArrangement = Arrangement.Center,
-    ) {
-        val (chipBg, chipFg) = serviceChip(colors.bgTertiary, colors.textMuted)
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(chipBg)
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-        ) {
-            Text(
-                text = label,
-                color = chipFg,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-            )
+    ) { DatePill(label, colors) }
+}
+
+/** What the floating date shows, and the in-list date it covers (null: none). */
+private data class DateSpot(val label: String, val stuckId: String?)
+
+/**
+ * The floating date over the history. [pillTop] and [pillH] are its place and height,
+ * [rowPad] a history date's space above its pill, all in the list's pixels from its top.
+ * Returns the spot and how far the next day's date pushes the floating one up.
+ */
+private fun dateSpot(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    rendered: List<MessageUi>, typingLead: Int, labels: DayLabels,
+    pillTop: Float, pillH: Float, rowPad: Float, gap: Float,
+): Pair<DateSpot, Float>? {
+    val info = listState.layoutInfo
+    // Reversed list: offsets run up from the bottom padding, so a row's top is measured back from there.
+    val base = (info.viewportSize.height - info.beforeContentPadding).toFloat()
+    var under: MessageUi? = null
+    var stuck: MessageUi? = null
+    var stuckY = Float.NEGATIVE_INFINITY
+    var nextY = Float.POSITIVE_INFINITY
+    val line = pillTop + pillH / 2
+    for (item in info.visibleItemsInfo) {
+        val pos = item.index - typingLead
+        val msg = rendered.getOrNull(pos)?.takeIf { it.id == item.key } ?: continue
+        val top = base - item.offset - item.size
+        if (under == null && top <= line) under = msg
+        if (!MessageDayClassifier.needsDivider(rendered.getOrNull(pos + 1)?.timestamp, msg.timestamp)) continue
+        val y = top + rowPad
+        if (y <= pillTop) { if (y + pillH > 0f && y > stuckY) { stuck = msg; stuckY = y } }
+        else if (y < nextY) nextY = y
+    }
+    val shown = stuck ?: under ?: return null
+    val push = if (nextY.isFinite()) minOf(0f, nextY - (pillTop + pillH + gap)) else 0f
+    return DateSpot(MessageDayClassifier.label(shown.timestamp, labels), stuck?.id) to push
+}
+
+/**
+ * The day at the top of the history while it scrolls. Reaching a day's own date, it
+ * takes that date's place (which hides) and stays; the next day's date coming up
+ * pushes it out. Idle, it fades shortly after the list stops.
+ */
+@Composable
+private fun FloatingDate(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    rendered: List<MessageUi>,
+    typingLead: Int,
+    labels: DayLabels,
+    overlays: ChatOverlays,
+    top: androidx.compose.ui.unit.Dp,
+    colors: AlphaColorScheme,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val pillTop = with(density) { top.toPx() }
+    val rowPad = with(density) { DATE_ROW_PAD.toPx() }
+    val gap = with(density) { 6.dp.toPx() }
+    val pillH = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val spot by remember(rendered, typingLead, labels, pillTop) {
+        derivedStateOf { dateSpot(listState, rendered, typingLead, labels, pillTop, pillH.intValue.toFloat(), rowPad, gap)?.first }
+    }
+    var scrolling by remember { mutableStateOf(false) }
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }.collectLatest { moving ->
+            if (moving) scrolling = true else { kotlinx.coroutines.delay(500); scrolling = false }
         }
     }
+    val fade by androidx.compose.animation.core.animateFloatAsState(
+        if (scrolling && spot != null) 1f else 0f, androidx.compose.animation.core.tween(150), label = "floatingDate",
+    )
+    androidx.compose.runtime.SideEffect { overlays.stuckDateId = spot?.stuckId }
+    val now = spot ?: return
+    Box(
+        modifier
+            .padding(top = top)
+            .onSizeChanged { pillH.intValue = it.height }
+            .graphicsLayer {
+                // Read here, after the list's layout of this frame: the push follows it exactly.
+                translationY = dateSpot(listState, rendered, typingLead, labels, pillTop, pillH.intValue.toFloat(), rowPad, gap)?.second ?: 0f
+                // Standing in for a history date it shows at once, not fading in over the gap.
+                alpha = if (now.stuckId != null) 1f else fade
+            },
+    ) { DatePill(now.label, colors) }
 }
 
 /** End-to-end-encryption notice shown at the very top of every chat's history
@@ -4147,7 +4199,7 @@ private fun rememberDayLabels(): DayLabels {
 
 /**
  * SINGLE source of truth for message-day sectioning.
- * Both the in-history [DateDivider] and the scroll-time [FloatingDateBadge] derive
+ * Both the in-history [DateDivider] and the scroll-time [FloatingDate] derive
  * from this — no two divergent implementations.
  *
  * "Today"/"Yesterday" are decided ONLY by the local CALENDAR date (rolls at
@@ -4174,18 +4226,12 @@ private object MessageDayClassifier {
      *  [res] carries the localized weekday/month names and templates. */
     fun label(timestamp: String, res: DayLabels): String {
         val date = localDate(timestamp) ?: return dayKey(timestamp)
-        val today = java.time.LocalDate.now()
- // standard: Today / Yesterday, then an UNAMBIGUOUS "Sun, 2 August"
-        // (short weekday + day + month; + year when older) — never a bare weekday
-        // name, which doesn't say WHICH Sunday.
+        // "10 December"; the year only for a day more than a year back.
         val dow = res.weekdays[(date.dayOfWeek.value - 1).coerceIn(0, 6)]
         val month = res.months[(date.monthValue - 1).coerceIn(0, 11)]
-        return when {
-            date == today -> res.today
-            date == today.minusDays(1) -> res.yesterday
-            date.year == today.year -> res.thisYear.format(dow, date.dayOfMonth, month)
-            else -> res.withYear.format(dow, date.dayOfMonth, month, date.year)
-        }
+        val recent = kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(date, java.time.LocalDate.now())) < 365
+        return if (recent) res.thisYear.format(dow, date.dayOfMonth, month)
+        else res.withYear.format(dow, date.dayOfMonth, month, date.year)
     }
 }
 

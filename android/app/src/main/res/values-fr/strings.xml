@@ -1022,8 +1022,8 @@ Nostr sert de transport.</string>
     <string name="chat_clear_cache">Supprimer du cache</string>
     <string name="chat_show_less">Réduire</string>
     <string name="chat_show_more">Afficher tout</string>
-    <string name="chat_date_this_year">%1$s %2$d %3$s</string>
-    <string name="chat_date_with_year">%1$s %2$d %3$s %4$d</string>
+    <string name="chat_date_this_year">%2$d %3$s</string>
+    <string name="chat_date_with_year">%2$d %3$s %4$d</string>
     <string-array name="chat_weekdays_short">
         <item>lun.</item>
         <item>mar.</item>

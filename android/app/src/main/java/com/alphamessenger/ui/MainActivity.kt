@@ -392,10 +392,19 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                         val pendingChat = pendingNotifChatId.value
                         androidx.compose.runtime.LaunchedEffect(pendingChat) {
                             if (pendingChat != null) {
-                                runCatching {
+                                // Every chat shares one route: singleTop would hand the open chat's
+                                // screen (its model, its jumps) to another chat. The tapped chat opens
+                                // as its own screen over the list, unless it is the one already open.
+                                val chatRoute = com.alphamessenger.ui.navigation.AlphaRoute.Chat.route
+                                val listRoute = com.alphamessenger.ui.navigation.AlphaRoute.ChatList.route
+                                val top = navController.currentBackStackEntry
+                                val open = top?.destination?.route == chatRoute &&
+                                    top.arguments?.getString("chatId") == pendingChat && top.arguments?.getString("thread") == null
+                                if (!open) runCatching {
+                                    val hasList = navController.currentBackStack.value.any { it.destination.route == listRoute }
                                     navController.navigate(
                                         com.alphamessenger.ui.navigation.AlphaRoute.Chat.create(pendingChat)
-                                    ) { launchSingleTop = true }
+                                    ) { if (hasList) popUpTo(listRoute) }
                                 }
                                 pendingNotifChatId.value = null
                             }

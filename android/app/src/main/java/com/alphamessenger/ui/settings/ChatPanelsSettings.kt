@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +66,10 @@ fun ChatPanelsSettings(colors: AlphaColorScheme) {
             Setting(stringResource(R.string.chat_panels_blur), ChatPanels.blur, 4f..32f, colors, "%.0f dp") { ChatPanels.set(ctx, blur = it) }
             Setting(stringResource(R.string.chat_panels_haze), ChatPanels.haze, 0f..1f, colors, null) { ChatPanels.set(ctx, haze = it) }
             Setting(stringResource(R.string.chat_panels_opacity), ChatPanels.opacity, 0.2f..0.9f, colors, null) { ChatPanels.set(ctx, opacity = it) }
+        }
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
+            val dark = colors.bgSecondary.luminance() <= 0.5f
+            Setting(stringResource(R.string.chat_menu_opacity), ChatPanels.menuOpacity(dark), 0.3f..1f, colors, null) { ChatPanels.setMenuOpacity(ctx, it) }
         }
     }
 }

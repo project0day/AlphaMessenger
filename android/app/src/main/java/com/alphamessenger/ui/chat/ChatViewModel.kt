@@ -441,6 +441,8 @@ class ChatViewModel @Inject constructor(
 
     /** The channel post whose discussion this screen shows (route arg), or null for the chat itself. */
     private val thread: String? = savedStateHandle.get<String>("thread")?.takeIf { it.isNotBlank() }
+    /** Where this screen's reading place is kept: a discussion apart from its channel. */
+    fun scrollKey(chatId: String): String = chatId + (thread?.let { "/$it" } ?: "")
     /** Opened at a message (search, "show in chat"): the first load already reaches it. */
     private val openAt: String? = savedStateHandle.get<String>("focus")?.substringBefore("#al")?.takeIf { it.isNotBlank() }
 
@@ -1161,6 +1163,16 @@ class ChatViewModel @Inject constructor(
                     repository.messageRank(chatId, openAt)?.let { rank ->
                         val want = rank.toUInt() + PAGE
                         if (want > windowSize) windowSize = want
+                    }
+                }
+                // Left higher up last time, nothing unread: the same single read reaches that
+                // place, so the list is laid out there from its first frame (ChatScrollMemory).
+                if (switchingChat && thread == null && openAt == null && _attention.value?.unreadFrom == null) {
+                    ChatScrollMemory.get(appContext, scrollKey(chatId))?.let { spot ->
+                        repository.messageRank(chatId, spot.messageId)?.let { rank ->
+                            val want = rank.toUInt() + PAGE
+                            if (want > windowSize) windowSize = want
+                        }
                     }
                 }
                 // Read when the row was tapped (ChatOpenPrefetch): the same first page.
