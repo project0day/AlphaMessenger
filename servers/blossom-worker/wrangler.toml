@@ -3,11 +3,18 @@ main = "src/index.js"
 compatibility_date = "2024-11-01"
 workers_dev = true
 
-# Secrets (set with `wrangler secret put`, never here): B2_KEY_ID, B2_APP_KEY, UPLOAD_TOKEN, HEALTH_KEY
-[vars]
-B2_BUCKET = "github-ai"
-B2_REGION = "eu-central-003"
-B2_ENDPOINT = "https://s3.eu-central-003.backblazeb2.com"
+# Secrets (set with `wrangler secret put`, never here): UPLOAD_TOKEN, HEALTH_KEY
+
+# Blobs by hash, streamed out (free plan: 1 GB, 25 MiB a value, 1000 writes a day).
+[[kv_namespaces]]
+binding = "BLOBS"
+id = "59742ab349f24e9fbe8d9a104a05e0d1"
+
+# The keeper's list and state, the health map (table `doc`).
+[[d1_databases]]
+binding = "META"
+database_name = "alpha-archive-meta"
+database_id = "bc445730-45ec-4878-b336-56065514019e"
 
 # Errors only: no per-request records (they would hold readers' addresses).
 [observability.logs]

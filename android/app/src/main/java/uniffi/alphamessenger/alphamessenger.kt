@@ -1493,6 +1493,10 @@ internal open class UniffiVTableCallbackInterfaceAlphaMessengerCallback(
 
 
 
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1720,6 +1724,10 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_get_member_npub(`ptr`: Pointer,`senderId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_get_messages(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`limit`: Int,`offset`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_get_messages_before(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`beforeAt`: RustBuffer.ByValue,`beforeId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_alpha_ffi_fn_method_alphamessengercore_get_messages_since(`ptr`: Pointer,`chatId`: RustBuffer.ByValue,`sinceAt`: RustBuffer.ByValue,`sinceId`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_alpha_ffi_fn_method_alphamessengercore_get_my_profile(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2486,6 +2494,10 @@ internal interface UniffiLib : Library {
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_get_member_npub(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_get_messages(
+    ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_get_messages_before(
+    ): Short
+    fun uniffi_alpha_ffi_checksum_method_alphamessengercore_get_messages_since(
     ): Short
     fun uniffi_alpha_ffi_checksum_method_alphamessengercore_get_my_profile(
     ): Short
@@ -3287,6 +3299,12 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_get_messages() != 32469.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_get_messages_before() != 33911.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_get_messages_since() != 27142.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_alpha_ffi_checksum_method_alphamessengercore_get_my_profile() != 55725.toShort()) {
@@ -4627,6 +4645,10 @@ public interface AlphaMessengerCoreInterface {
     fun `getMemberNpub`(`senderId`: kotlin.String): kotlin.String
     
     fun `getMessages`(`chatId`: kotlin.String, `limit`: kotlin.UInt, `offset`: kotlin.UInt): List<MessageInfo>
+    
+    fun `getMessagesBefore`(`chatId`: kotlin.String, `beforeAt`: kotlin.String, `beforeId`: kotlin.String, `limit`: kotlin.UInt): List<MessageInfo>
+    
+    fun `getMessagesSince`(`chatId`: kotlin.String, `sinceAt`: kotlin.String, `sinceId`: kotlin.String, `limit`: kotlin.UInt): List<MessageInfo>
     
     fun `getMyProfile`(): ProfileInfo
     
@@ -6388,6 +6410,32 @@ open class AlphaMessengerCore: Disposable, AutoCloseable, AlphaMessengerCoreInte
     uniffiRustCallWithError(MessengerException) { _status ->
     UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_get_messages(
         it, FfiConverterString.lower(`chatId`),FfiConverterUInt.lower(`limit`),FfiConverterUInt.lower(`offset`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(MessengerException::class)override fun `getMessagesBefore`(`chatId`: kotlin.String, `beforeAt`: kotlin.String, `beforeId`: kotlin.String, `limit`: kotlin.UInt): List<MessageInfo> {
+            return FfiConverterSequenceTypeMessageInfo.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_get_messages_before(
+        it, FfiConverterString.lower(`chatId`),FfiConverterString.lower(`beforeAt`),FfiConverterString.lower(`beforeId`),FfiConverterUInt.lower(`limit`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(MessengerException::class)override fun `getMessagesSince`(`chatId`: kotlin.String, `sinceAt`: kotlin.String, `sinceId`: kotlin.String, `limit`: kotlin.UInt): List<MessageInfo> {
+            return FfiConverterSequenceTypeMessageInfo.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MessengerException) { _status ->
+    UniffiLib.INSTANCE.uniffi_alpha_ffi_fn_method_alphamessengercore_get_messages_since(
+        it, FfiConverterString.lower(`chatId`),FfiConverterString.lower(`sinceAt`),FfiConverterString.lower(`sinceId`),FfiConverterUInt.lower(`limit`),_status)
 }
     }
     )

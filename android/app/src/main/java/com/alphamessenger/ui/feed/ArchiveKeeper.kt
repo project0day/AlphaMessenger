@@ -19,8 +19,8 @@ import org.json.JSONObject
 object ArchiveKeeper {
     private val running = Mutex()
     private const val BATCH = 400
-    // Bumped when what is sent per blob grows (v2: the mirrors too), so everything goes once more.
-    private const val SENT = "sent_v2"
+    // Bumped when the server must hear everything once more (v2: the mirrors too; v3: a new store).
+    private const val SENT = "sent_v3"
     private const val FULL_EVERY_MS = 24 * 3600_000L
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("archive_keeper", Context.MODE_PRIVATE)

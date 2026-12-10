@@ -420,6 +420,7 @@ class TransferEngine(
         isOutgoing: Boolean,
         senderLocalPath: String?,
         opId: String,
+        retryFailed: Boolean = false,
     ) {
         resolve(key, senderLocalPath)
         // Track every considered key so reconsiderVisible() can re-evaluate it
@@ -433,6 +434,9 @@ class TransferEngine(
         if (s is TransferState.Gone) return
         // Already active (downloading/queued/etc.) — never start a duplicate.
         if (s.isActive) return
+        // The automatic attempt (with its quiet retries) failed: ↻ is offered, and a bubble
+        // scrolled back into view does not start it again. A tap or a network change does.
+        if (s is TransferState.Failed && !retryFailed) return
         // User paused this download — don't auto-resume on re-trigger.
         if (s is TransferState.Paused) return
         // Session-level cancel (user tapped ✕ on a download this session).
@@ -479,7 +483,7 @@ class TransferEngine(
      * / CacheEvicted, so this never starts a duplicate download, never revives
      * a user-stopped or evicted one, and never resets a running transfer's EMA.
      */
-    fun reconsiderVisible() {
+    fun reconsiderVisible(retryFailed: Boolean = false) {
         for ((keyValue, entry) in considered.toList()) {
             consider(
                 key = TransferKey(keyValue),
@@ -489,6 +493,7 @@ class TransferEngine(
                 isOutgoing = entry.isOutgoing,
                 senderLocalPath = entry.senderLocalPath,
                 opId = entry.opId,
+                retryFailed = retryFailed,
             )
         }
     }

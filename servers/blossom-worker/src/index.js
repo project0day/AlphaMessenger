@@ -1,14 +1,15 @@
-// Blossom media server (BUD-01/02) storing blobs in a private Backblaze B2 bucket.
-// Reads are public by hash. Writes need the secret path /u/<UPLOAD_TOKEN>/ AND a
-// valid kind-24242 event: the app signs every blob with its own one-time key, so
-// a pubkey allowlist cannot work.
-import { AwsClient } from "aws4fetch";
+// Blossom media server (BUD-01/02): blobs in Workers KV, streamed out by hash; the
+// keeper's lists and the health map in a small D1 database (KV's daily writes stay
+// for blobs). Reads are public by hash. Writes need the secret path /u/<UPLOAD_TOKEN>/
+// AND a valid kind-24242 event: the app signs every blob with its own one-time key,
+// so a pubkey allowlist cannot work.
 import { schnorr } from "@noble/curves/secp256k1";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { addToKeep, keepRound, healthRound, readHealth } from "./care.js";
 
-const MAX_BYTES = 50 * 1024 * 1024;
+// One KV value holds at most 25 MiB.
+const MAX_BYTES = 25 * 1024 * 1024;
 const HASH = /^[0-9a-f]{64}$/;
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -26,21 +27,6 @@ const json = (obj) => reply(200, JSON.stringify(obj), { "Content-Type": "applica
 // Secrets pasted in the dashboard often carry a stray space or newline.
 const clean = (v) => String(v || "").replace(/\s+/g, "");
 
-// Lengths only, never values: a cut-off key shows up at once.
-const keyShape = (env) =>
-  `key_id=${clean(env.B2_KEY_ID).length} app_key=${clean(env.B2_APP_KEY).length} raw_app_key=${String(env.B2_APP_KEY || "").length}`;
-
-function s3(env) {
-  return new AwsClient({
-    accessKeyId: clean(env.B2_KEY_ID),
-    secretAccessKey: clean(env.B2_APP_KEY),
-    service: "s3",
-    region: env.B2_REGION,
-    // Its own retries would spend the free plan's 50 requests a run unseen; the next round retries.
-    retries: 0,
-  });
-}
-const objectUrl = (env, hash) => `${env.B2_ENDPOINT}/${env.B2_BUCKET}/${hash}`;
 
 // Constant-time compare, so the token cannot be guessed byte by byte from timing.
 function sameSecret(a, b) {
@@ -93,14 +79,11 @@ async function upload(request, env) {
   if (why) return refuse(401, why);
 
   const type = request.headers.get("Content-Type") || "application/octet-stream";
-  const put = await s3(env).fetch(objectUrl(env, hash), {
-    method: "PUT",
-    body,
-    headers: { "Content-Type": type, "X-Amz-Content-Sha256": hash },
-  });
-  if (!put.ok) {
-    console.error("b2 put", put.status, keyShape(env), await put.text());
-    return refuse(502, "storage error");
+  try {
+    await putBlob(env, hash, body, type);
+  } catch (e) {
+    console.error("kv put", String(e?.message || e).slice(0, 120));
+    return refuse(507, "storage full or busy");
   }
   return json({
     url: `${new URL(request.url).origin}/${hash}`,
@@ -114,49 +97,87 @@ async function upload(request, env) {
 async function remove(request, env, hash) {
   const why = checkAuth(request.headers.get("Authorization"), "delete", hash);
   if (why) return refuse(401, why);
-  const del = await s3(env).fetch(objectUrl(env, hash), { method: "DELETE" });
-  if (!del.ok && del.status !== 404) return refuse(502, "storage error");
+  await env.BLOBS.delete(hash);
   return reply(200, null);
 }
 
-async function serve(request, env, hash) {
-  const headers = {};
-  const range = request.headers.get("Range");
-  if (range) headers.Range = range;
-  const res = await s3(env).fetch(objectUrl(env, hash), { method: request.method, headers });
-  if (res.status === 404) return refuse(404, "not found");
-  if (!res.ok && res.status !== 206) {
-    console.error("b2 get", res.status, keyShape(env));
-    return refuse(502, "storage error");
-  }
-  const out = { "Accept-Ranges": "bytes", "Cache-Control": "public, max-age=31536000, immutable" };
-  for (const h of ["Content-Type", "Content-Length", "Content-Range", "ETag", "Last-Modified"]) {
-    const v = res.headers.get(h);
-    if (v) out[h] = v;
-  }
-  return reply(res.status, request.method === "HEAD" ? null : res.body, out);
+/** A blob under its hash, its size and type alongside (HEAD and Content-Length need no read of it). */
+function putBlob(env, hash, bytes, type = "application/octet-stream") {
+  return env.BLOBS.put(hash, bytes, { metadata: { size: bytes.length, type } });
 }
 
-// The bucket as the scheduled care sees it.
-function bucket(env) {
-  const c = s3(env);
-  const url = (key) => `${env.B2_ENDPOINT}/${env.B2_BUCKET}/${key}`;
-  return {
-    get: (key) => c.fetch(url(key)),
-    put: (key, text) => c.fetch(url(key), { method: "PUT", body: text, headers: { "Content-Type": "application/json" } }),
-    has: async (sha) => (await c.fetch(url(sha), { method: "HEAD" })).ok,
-    // One page of the bucket's names (blobs only), and where the next starts.
-    list: async (token) => {
-      const q = new URLSearchParams({ "list-type": "2", "max-keys": "1000" });
-      if (token) q.set("continuation-token", token);
-      const r = await c.fetch(`${env.B2_ENDPOINT}/${env.B2_BUCKET}?${q}`);
-      if (!r.ok) return null;
-      const xml = await r.text();
-      const keys = [...xml.matchAll(/<Key>([0-9a-f]{64})<\/Key>/g)].map((m) => m[1]);
-      const next = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/);
-      return { keys, next: /<IsTruncated>true<\/IsTruncated>/.test(xml) && next ? next[1] : null };
+/** "bytes=a-b" within size: [start, end] inclusive, or null when it does not fit. */
+function parseRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header || "");
+  if (!m || (m[1] === "" && m[2] === "")) return null;
+  let start, end;
+  if (m[1] === "") { start = Math.max(0, size - Number(m[2])); end = size - 1; }
+  else { start = Number(m[1]); end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1); }
+  return start <= end && start < size ? [start, end] : null;
+}
+
+/** Passes only bytes [start, end] of a stream on: chunks are cut, never copied. */
+function slice(stream, start, end) {
+  let at = 0;
+  return stream.pipeThrough(new TransformStream({
+    transform(chunk, out) {
+      const from = Math.max(start - at, 0);
+      const to = Math.min(end + 1 - at, chunk.length);
+      at += chunk.length;
+      if (from < to) out.enqueue(chunk.subarray(from, to));
     },
-    putBlob: (sha, bytes) => c.fetch(url(sha), { method: "PUT", body: bytes, headers: { "Content-Type": "application/octet-stream", "X-Amz-Content-Sha256": sha } }),
+  }));
+}
+
+async function serve(request, env, hash) {
+  const head = request.method === "HEAD";
+  const { value, metadata } = await env.BLOBS.getWithMetadata(hash, { type: "stream" });
+  if (!value) return refuse(404, "not found");
+  const size = Number(metadata?.size) || 0;
+  const out = {
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "Content-Type": metadata?.type || "application/octet-stream",
+    "ETag": `"${hash}"`,
+  };
+  const asked = request.headers.get("Range");
+  const range = asked && size ? parseRange(asked, size) : null;
+  if (asked && size && !range) {
+    await value.cancel();
+    return reply(416, null, { ...out, "Content-Range": `bytes */${size}` });
+  }
+  if (range) {
+    const [start, end] = range;
+    out["Content-Range"] = `bytes ${start}-${end}/${size}`;
+    out["Content-Length"] = String(end - start + 1);
+    if (head) { await value.cancel(); return reply(206, null, out); }
+    return reply(206, slice(value, start, end), out);
+  }
+  if (size) out["Content-Length"] = String(size);
+  if (head) { await value.cancel(); return reply(200, null, out); }
+  return reply(200, value, out);
+}
+
+// The store as the scheduled care sees it: small documents in D1, blobs in KV.
+function bucket(env) {
+  const db = env.META;
+  return {
+    get: async (key) => {
+      const row = await db.prepare("SELECT v FROM doc WHERE k = ?").bind(key).first();
+      return row ? new Response(row.v) : new Response(null, { status: 404 });
+    },
+    put: async (key, text) => {
+      await db.prepare("INSERT INTO doc (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(key, text).run();
+      return { ok: true };
+    },
+    // One page of the stored blobs' names, and where the next starts.
+    list: async (token) => {
+      const page = await env.BLOBS.list({ limit: 1000, cursor: token || undefined });
+      return { keys: page.keys.map((k) => k.name).filter((n) => HASH.test(n)), next: page.list_complete ? null : page.cursor };
+    },
+    putBlob: async (sha, bytes) => {
+      try { await putBlob(env, sha, bytes); return { ok: true }; } catch { return { ok: false }; }
+    },
   };
 }
 

@@ -10274,7 +10274,9 @@ impl AlphaMessengerCore {
 
     /// The media servers in use: the user's list, or the seed list while they keep none.
     pub fn own_media_servers(&self) -> Vec<String> {
-        self.blossom.all_servers()
+        // As the user listed them, the archive included (transfers skip it, the keeper needs it).
+        let own = alpha_media::own_servers();
+        if own.is_empty() { self.blossom.all_servers() } else { own }
     }
 
     /// Replaces the whole list; an empty one goes back to the seed list.
@@ -14265,6 +14267,28 @@ impl AlphaMessengerCore {
     ) -> Result<Vec<MessageInfo>, MessengerError> {
         let conn = self.db.connection();
         let mut messages = MessageRepo::get_by_chat(&conn, &chat_id, limit, offset)
+            .map_err(|e| MessengerError::DatabaseError { description: format!("database error: {}", e) })?;
+        drop(conn);
+        self.shape_group_updates(&chat_id, &mut messages);
+        Ok(messages.into_iter().map(MessageInfo::from).collect())
+    }
+
+    /// The page of [chat_id] above a reader's oldest row (before_at, before_id),
+    /// oldest first: history pages in without reading again what is loaded.
+    pub fn get_messages_before(&self, chat_id: String, before_at: String, before_id: String, limit: u32) -> Result<Vec<MessageInfo>, MessengerError> {
+        let conn = self.db.connection();
+        let mut messages = MessageRepo::get_before(&conn, &chat_id, &before_at, &before_id, limit)
+            .map_err(|e| MessengerError::DatabaseError { description: format!("database error: {}", e) })?;
+        drop(conn);
+        self.shape_group_updates(&chat_id, &mut messages);
+        Ok(messages.into_iter().map(MessageInfo::from).collect())
+    }
+
+    /// Every row of [chat_id] from a reader's oldest row (since_at, since_id) on, oldest
+    /// first, at most `limit`: the loaded range read again after a change.
+    pub fn get_messages_since(&self, chat_id: String, since_at: String, since_id: String, limit: u32) -> Result<Vec<MessageInfo>, MessengerError> {
+        let conn = self.db.connection();
+        let mut messages = MessageRepo::get_since(&conn, &chat_id, &since_at, &since_id, limit)
             .map_err(|e| MessengerError::DatabaseError { description: format!("database error: {}", e) })?;
         drop(conn);
         self.shape_group_updates(&chat_id, &mut messages);

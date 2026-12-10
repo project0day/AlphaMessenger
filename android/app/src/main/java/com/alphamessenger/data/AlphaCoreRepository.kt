@@ -2419,6 +2419,14 @@ class AlphaCoreRepository @Inject constructor(
         core.`getMessages`(chatId, limit, offset)
     }
 
+    /** Up to [limit] rows of [chatId] above the row (beforeAt, beforeId), oldest first. */
+    suspend fun getMessagesBefore(chatId: String, beforeAt: String, beforeId: String, limit: UInt): List<MessageInfo> =
+        withContext(Dispatchers.IO) { core.`getMessagesBefore`(chatId, beforeAt, beforeId, limit) }
+
+    /** Every row of [chatId] from the row (sinceAt, sinceId) on, oldest first, at most [limit]. */
+    suspend fun getMessagesSince(chatId: String, sinceAt: String, sinceId: String, limit: UInt): List<MessageInfo> =
+        withContext(Dispatchers.IO) { core.`getMessagesSince`(chatId, sinceAt, sinceId, limit) }
+
     /**
      * Every message the device keeps for [chatId]: the chat itself and, in a
      * channel, every post's discussion. For storage accounting and cache

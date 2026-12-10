@@ -1061,9 +1061,9 @@ impl MessageRepo {
                                AND EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.reply_to))
                     UNION ALL
                     SELECT {} FROM group_updates WHERE chat_id = ?1
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, id DESC
                     LIMIT ?2 OFFSET ?3
-                 ) ORDER BY created_at ASC",
+                 ) ORDER BY created_at ASC, id ASC",
                 MESSAGE_COLUMNS, GROUP_UPDATE_COLUMNS
             ),
         )?;
@@ -1077,6 +1077,38 @@ impl MessageRepo {
             messages.push(row?);
         }
         Ok(messages)
+    }
+
+    /// Up to `limit` rows of the chat older than the cursor (created_at, id), oldest
+    /// first: the next page above what a reader has. A cursor, not an offset, so rows
+    /// arriving or deleted meanwhile neither repeat nor open a gap.
+    pub fn get_before(conn: &Connection, chat_id: &str, before_at: &str, before_id: &str, limit: u32) -> Result<Vec<Message>> {
+        Self::read_range(conn, chat_id, "(created_at < ?2 OR (created_at = ?2 AND id < ?3))", before_at, before_id, limit)
+    }
+
+    /// Every row of the chat at or after the cursor, oldest first: the range a reader
+    /// already holds, read again whole after a change.
+    pub fn get_since(conn: &Connection, chat_id: &str, since_at: &str, since_id: &str, limit: u32) -> Result<Vec<Message>> {
+        Self::read_range(conn, chat_id, "(created_at > ?2 OR (created_at = ?2 AND id >= ?3))", since_at, since_id, limit)
+    }
+
+    fn read_range(conn: &Connection, chat_id: &str, cursor: &str, at: &str, id: &str, limit: u32) -> Result<Vec<Message>> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT * FROM (
+                SELECT {cols} FROM messages
+                WHERE chat_id = ?1 AND {cursor}
+                  AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.id)
+                  AND NOT (msg_type IN ('reaction', 'edit', 'delete') AND reply_to IS NOT NULL
+                           AND EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.reply_to))
+                UNION ALL
+                SELECT {updates} FROM group_updates WHERE chat_id = ?1 AND {cursor}
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?4
+             ) ORDER BY created_at ASC, id ASC",
+            cols = MESSAGE_COLUMNS, updates = GROUP_UPDATE_COLUMNS, cursor = cursor,
+        ))?;
+        let rows = stmt.query_map(params![chat_id, at, id, limit], read_message_row)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     /// One page of a chat for an export: its messages after the cursor
@@ -3703,6 +3735,48 @@ mod export_pages {
         assert_eq!(MessageRepo::reaction_counts(&conn, "c").unwrap(), vec![(ids[0].clone(), "👍".to_string(), 1)]);
         assert!(MessageRepo::is_silent(&conn, &ids[2]));
         assert!(!MessageRepo::is_silent(&conn, &ids[3]));
+        drop(conn);
+        drop(pool);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A reader pages up from the newest page and reads its held range again: every
+    /// row once, in order, rows sharing a second included, a new row in the range.
+    #[test]
+    fn history_pages_up_by_cursor_and_rereads_its_range() {
+        let path = std::env::temp_dir().join(format!("alpha_pages_{}.db", Uuid::new_v4()));
+        let pool = DatabasePool::open(&path, "k").unwrap();
+        let conn = pool.connection();
+        ContactRepo::insert(&conn, &new_contact("peer".into(), None, vec![0; 32], None)).unwrap();
+        ChatRepo::insert(&conn, &new_chat("c".into(), ChatType::Direct, None, 0)).unwrap();
+        // Pairs share a timestamp: the cursor must order them by id, never skip one.
+        let at = |i: u32| format!("2026-11-{:02}T10:00:00+00:00", 1 + i / 2);
+        for i in 0..11u32 {
+            let mut m = new_message("c".into(), "peer".into(), MessageType::Text, Some(format!("m{i}")), None, None, None, None);
+            m.created_at = at(i);
+            MessageRepo::insert(&conn, &m).unwrap();
+        }
+        let mut held = MessageRepo::get_by_chat(&conn, "c", 3, 0).unwrap();
+        assert_eq!(held.len(), 3);
+        loop {
+            let first = held.first().unwrap().clone();
+            let page = MessageRepo::get_before(&conn, "c", &first.created_at, &first.id, 3).unwrap();
+            if page.is_empty() { break; }
+            held = page.into_iter().chain(held).collect();
+        }
+        let words: Vec<String> = held.iter().map(|m| m.content.clone().unwrap()).collect();
+        assert_eq!(words.len(), 11, "every row once");
+        assert_eq!(words.iter().map(|w| &w[..]).collect::<std::collections::HashSet<_>>().len(), 11);
+        assert!(held.windows(2).all(|w| (&w[0].created_at, &w[0].id) < (&w[1].created_at, &w[1].id)), "oldest first");
+
+        let oldest = held[4].clone();
+        let mut late = new_message("c".into(), "peer".into(), MessageType::Text, Some("late".into()), None, None, None, None);
+        late.created_at = "2026-11-30T10:00:00+00:00".into();
+        MessageRepo::insert(&conn, &late).unwrap();
+        let range = MessageRepo::get_since(&conn, "c", &oldest.created_at, &oldest.id, 100).unwrap();
+        assert_eq!(range.len(), 11 - 4 + 1, "the range from its first row, the new row included");
+        assert_eq!(range.first().unwrap().id, oldest.id);
+        assert_eq!(range.last().unwrap().content.as_deref(), Some("late"));
         drop(conn);
         drop(pool);
         let _ = std::fs::remove_file(path);

@@ -853,6 +853,10 @@ interface AlphaMessengerCore {
     [Throws=MessengerError]
     sequence<MessageInfo> get_messages(string chat_id, u32 limit, u32 offset);
     [Throws=MessengerError]
+    sequence<MessageInfo> get_messages_before(string chat_id, string before_at, string before_id, u32 limit);
+    [Throws=MessengerError]
+    sequence<MessageInfo> get_messages_since(string chat_id, string since_at, string since_id, u32 limit);
+    [Throws=MessengerError]
     sequence<MessageInfo> export_messages_page(string chat_id, string after_at, string after_id, i64 since, i64 until, u32 limit);
     string export_reactions_json(string chat_id);
 

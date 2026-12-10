@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import com.alphamessenger.config.AttachmentLimits
 import com.alphamessenger.R
@@ -78,6 +79,10 @@ data class ChatState(
     val chromeKnown: Boolean = false,
     /** The list holds the history as read from the core (not the snapshot of the last visit). */
     val historyFresh: Boolean = false,
+    /** The list reaches the chat's first message: only then its header is drawn above it. */
+    val historyComplete: Boolean = false,
+    /** The chat runs the post-quantum suite (the header's wording). */
+    val postQuantum: Boolean = false,
     /** Saved Messages: my tags over the whole history (emoji, how many), most used first. */
     val savedTags: List<Pair<String, Int>> = emptyList(),
     /** Saved Messages: every message under the chosen tag, read from the core; null = no tag chosen. */
@@ -315,7 +320,8 @@ class ChatViewModel @Inject constructor(
             transfers.reconsiderVisible()
         }
     private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: android.net.Network) { transfers.reconsiderVisible() }
+        // A network that comes up gives failed automatic downloads one more go.
+        override fun onAvailable(network: android.net.Network) { transfers.reconsiderVisible(retryFailed = true) }
         override fun onLost(network: android.net.Network) { transfers.reconsiderVisible() }
         override fun onCapabilitiesChanged(
             network: android.net.Network,
@@ -397,12 +403,16 @@ class ChatViewModel @Inject constructor(
     private fun mergeCallLog(bubbles: List<MessageUi>): List<MessageUi> {
         val chatId = currentChatId
         if (chatId.isBlank()) return bubbles
-        // Calls from before the chat's history was wiped are not part of it any more.
-        val clearedAt = repository.historyClearedAt(chatId)
-        val calls = callHistory.entries.value.filter { it.chatId == chatId && it.atMs > clearedAt }
-        if (calls.isEmpty()) return bubbles
         fun epochOf(ts: String): Long =
             runCatching { java.time.OffsetDateTime.parse(ts).toEpochSecond() }.getOrDefault(Long.MAX_VALUE)
+        // Calls from before the chat's history was wiped are not part of it any more.
+        val clearedAt = repository.historyClearedAt(chatId)
+        // Calls page in with the messages: one older than the oldest loaded row waits for
+        // its page, or the list shows a false start with old calls on top of yesterday.
+        val loadedFromMs = if (!hasOlder) Long.MIN_VALUE
+            else bubbles.minOfOrNull { epochOf(it.timestamp) }?.takeIf { it != Long.MAX_VALUE }?.times(1000) ?: Long.MIN_VALUE
+        val calls = callHistory.entries.value.filter { it.chatId == chatId && it.atMs > clearedAt && it.atMs >= loadedFromMs }
+        if (calls.isEmpty()) return bubbles
         val callRows = calls.map { e ->
             MessageUi(
                 id = "call-${e.callId}",
@@ -438,9 +448,41 @@ class ChatViewModel @Inject constructor(
      *  when [target] is its channel, none anywhere else. */
     private fun threadFor(target: String): String? = thread?.takeIf { target == currentChatId }
 
-    /** The newest [limit] messages of what this screen shows: a post's discussion or the chat. */
-    private suspend fun fetchWindow(chatId: String, limit: UInt = windowSize): List<uniffi.alphamessenger.MessageInfo> =
-        thread?.let { repository.getThread(chatId, it, limit, 0u) } ?: repository.getMessages(chatId, limit, 0u)
+    /**
+     * What this screen shows, read again from the core. A post's discussion: its newest
+     * [windowSize] comments. The chat: the range it holds (the newest page and every page
+     * loaded above it), or its newest [windowSize] rows when it holds none yet.
+     */
+    private suspend fun fetchWindow(chatId: String): List<uniffi.alphamessenger.MessageInfo> {
+        thread?.let { t ->
+            return repository.getThread(chatId, t, windowSize, 0u).also { hasOlder = it.size >= windowSize.toInt() }
+        }
+        return rangeLock.withLock {
+            val oldest = loadedRows.firstOrNull()?.takeIf { loadedChat == chatId }
+            val rows = if (oldest == null) repository.getMessages(chatId, windowSize, 0u).also { hasOlder = it.size >= windowSize.toInt() }
+                else repository.getMessagesSince(chatId, oldest.createdAt, oldest.id, MAX_WINDOW)
+            loadedRows = rows
+            loadedChat = chatId
+            rows
+        }
+    }
+
+    /** Rows read elsewhere (the tap's prefetch) become the held range. */
+    private suspend fun holdRows(chatId: String, rows: List<uniffi.alphamessenger.MessageInfo>, asked: UInt) = rangeLock.withLock {
+        loadedRows = rows
+        loadedChat = chatId
+        hasOlder = rows.size >= asked.toInt()
+    }
+
+    /** Reads up to [count] rows above the held range into it; false when none were there. */
+    private suspend fun pageAbove(chatId: String, count: UInt): Boolean = rangeLock.withLock {
+        val oldest = loadedRows.firstOrNull()?.takeIf { loadedChat == chatId } ?: return@withLock false
+        val page = repository.getMessagesBefore(chatId, oldest.createdAt, oldest.id, count)
+        if (page.size < count.toInt()) hasOlder = false
+        if (page.isEmpty()) return@withLock false
+        loadedRows = page + loadedRows
+        true
+    }
 
     private val discussionSeen = com.alphamessenger.ui.channel.DiscussionSeen(appContext)
 
@@ -479,13 +521,17 @@ class ChatViewModel @Inject constructor(
         }.getOrNull()
     }
 
-    /** How many of the newest messages are loaded; grows as you scroll up. */
+    /** How many rows the first read takes (a page, or down to an opened message); a
+     *  discussion's whole window, grown as you scroll up. */
     private var windowSize: UInt = PAGE
+    /** The chat's rows on screen, oldest first: the newest page and every page loaded above it. */
+    private var loadedRows: List<uniffi.alphamessenger.MessageInfo> = emptyList()
+    @Volatile private var loadedChat = ""
+    /** Paging and a re-read of the held range never interleave: one would drop the other's rows. */
+    private val rangeLock = kotlinx.coroutines.sync.Mutex()
     /** False once the whole history is loaded. */
-    private var hasOlder = true
-    private var loadingOlder = false
-    /** Rows the last window read returned: fewer than asked means the history ended. */
-    @Volatile private var fetchedRows = -1
+    @Volatile private var hasOlder = true
+    @Volatile private var loadingOlder = false
 
     /** The deep-link message this chat already scrolled to: once per opening, kept
      *  here so a screen rebuilt mid-chat never jumps back to it. */
@@ -494,13 +540,23 @@ class ChatViewModel @Inject constructor(
     /** Scrolled to the oldest loaded message: load the next page. */
     fun loadOlder() {
         if (!hasOlder || loadingOlder || currentChatId.isBlank()) return
-        if (fetchedRows in 0 until windowSize.toInt()) { hasOlder = false; return }
         loadingOlder = true
+        val chatId = currentChatId
         viewModelScope.launch(Dispatchers.IO) {
-            windowSize += PAGE
-            reloadNow()
-            if (fetchedRows < windowSize.toInt()) hasOlder = false
-            loadingOlder = false
+            try {
+                if (thread != null) {
+                    windowSize += PAGE
+                    reloadNow()
+                } else if (pageAbove(chatId, PAGE)) {
+                    // Only the new page was read: the rows held are built again, not fetched.
+                    reloadNow(reread = false)
+                } else if (!hasOlder) {
+                    // The start is reached: the list gains its header.
+                    _uiState.value = _uiState.value.copy(historyComplete = true)
+                }
+            } finally {
+                loadingOlder = false
+            }
         }
     }
 
@@ -519,12 +575,18 @@ class ChatViewModel @Inject constructor(
             var found = _uiState.value.messages.any { it.id.substringBefore("#al") == id }
             if (!found) {
                 // The core knows where the message sits: one load reaches it, however old.
-                val rank = repository.messageRank(currentChatId, id)
+                val chatId = currentChatId
+                val rank = repository.messageRank(chatId, id)
                 if (rank != null) {
-                    val want = (rank.toUInt() + PAGE)
-                    if (want > windowSize) windowSize = want
-                    reloadNow()
-                    if (fetchedRows < windowSize.toInt()) hasOlder = false
+                    // Down to the message and a page above it, so it never sits at the edge.
+                    val want = rank.toInt() + PAGE.toInt()
+                    if (thread != null) {
+                        if (want.toUInt() > windowSize) windowSize = want.toUInt()
+                        reloadNow()
+                    } else {
+                        val missing = want - rangeLock.withLock { loadedRows.size }
+                        if (missing > 0 && pageAbove(chatId, missing.toUInt())) reloadNow(reread = false)
+                    }
                     found = _uiState.value.messages.any { it.id.substringBefore("#al") == id }
                 }
             }
@@ -541,11 +603,16 @@ class ChatViewModel @Inject constructor(
         if (currentChatId.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             loadingOlder = true
+            val chatId = currentChatId
             try {
-                while (hasOlder && windowSize < MAX_WINDOW) {
-                    windowSize += PAGE * 4u
-                    reloadNow()
-                    if (fetchedRows < windowSize.toInt()) hasOlder = false
+                if (thread != null) {
+                    while (hasOlder && windowSize < MAX_WINDOW) {
+                        windowSize += PAGE * 4u
+                        reloadNow()
+                    }
+                } else {
+                    val room = MAX_WINDOW.toInt() - rangeLock.withLock { loadedRows.size }
+                    if (hasOlder && room > 0 && pageAbove(chatId, room.toUInt())) reloadNow(reread = false)
                 }
             } finally {
                 loadingOlder = false
@@ -556,8 +623,8 @@ class ChatViewModel @Inject constructor(
     }
 
     /** reloadMessages without the burst coalescing — awaited by paging. */
-    private suspend fun reloadNow() {
-        reloadMessages(coalesce = false)
+    private suspend fun reloadNow(reread: Boolean = true) {
+        reloadMessages(coalesce = false, reread = reread)
         // An incoming message may replace this reload; wait for the one that ran last.
         while (true) { val j = reloadJob ?: break; j.join(); if (j === reloadJob) break }
     }
@@ -1062,7 +1129,8 @@ class ChatViewModel @Inject constructor(
         // Clear the considered-key map when switching chats so stale media refs
         // from the previous chat are not re-evaluated by reconsiderVisible().
         val switchingChat = currentChatId != chatId
-        if (switchingChat) { windowSize = PAGE; hasOlder = true; fetchedRows = -1 }
+        // Another chat's held rows never carry over: fetchWindow starts from its newest page.
+        if (switchingChat) { windowSize = PAGE; hasOlder = true; loadedChat = "" }
         if (switchingChat) transfers.clearConsidered()
         currentChatId = chatId
         if (switchingChat) _attention.value = null
@@ -1098,7 +1166,7 @@ class ChatViewModel @Inject constructor(
                 // Read when the row was tapped (ChatOpenPrefetch): the same first page.
                 val prefetched = if (switchingChat && thread == null && openAt == null && windowSize == PAGE)
                     ChatOpenPrefetch.take(chatId) else null
-                val messages = prefetched ?: fetchWindow(chatId)
+                val messages = prefetched?.also { holdRows(chatId, it, windowSize) } ?: fetchWindow(chatId)
                 val uiMessages = messages.foldToBubbles(ownId, messageLabels).markWhispers(repository.whisperIds(chatId), strings.get(R.string.whisper_title)).let { mergeCallLog(it) }.withRunFlags().groupAlbums().applyPendingSending(pendingIds)
                 seedPendingUploads(uiMessages, pendingIds)
 
@@ -1109,9 +1177,11 @@ class ChatViewModel @Inject constructor(
                 // rebuilding the list (identical ids → LazyColumn keeps its items).
                 // Whispers come with the list, in the same frame: drawn without them for one
                 // frame, a whisper shows its content as an ordinary bubble.
-                _uiState.value = _uiState.value.copy(messages = uiMessages, whispers = repository.whispers(chatId), isLoading = false, historyFresh = true)
-                fetchedRows = messages.size
-                if (fetchedRows < windowSize.toInt()) hasOlder = false
+                _uiState.value = _uiState.value.copy(
+                    messages = uiMessages, whispers = repository.whispers(chatId), isLoading = false, historyFresh = true,
+                    historyComplete = !hasOlder,
+                    postQuantum = thread == null && repository.isPostQuantum(chatId),
+                )
                 listStamp = ConversationSnapshotCache.stamp()
                 // An old leaf in a 1:1 is re-signed when it is our turn, else the keys get their upkeep (the core decides).
                 if (switchingChat && thread == null) viewModelScope.launch(Dispatchers.IO) {
@@ -1981,8 +2051,14 @@ class ChatViewModel @Inject constructor(
     fun deleteMessages(messageIds: List<String>) = deleteForEveryone(messageIds)
 
     private var reloadJob: Job? = null
-    private fun reloadMessages(coalesce: Boolean = true) {
+    /** Re-reads asked for and done: a page-in that replaces a pending reload still re-reads. */
+    private val rereadAsked = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile private var rereadDone = 0L
+
+    /** [reread] false: only a page was added, the held rows are built again without a read. */
+    private fun reloadMessages(coalesce: Boolean = true, reread: Boolean = true) {
         if (currentChatId.isBlank()) return
+        if (reread) rereadAsked.incrementAndGet()
         // Coalesce reload bursts: a flood of incoming messages/presence would
         // otherwise fire get_messages+list per event, hammering the MLS lock/DB.
         reloadJob?.cancel()
@@ -1992,8 +2068,9 @@ class ChatViewModel @Inject constructor(
                 // Scheduled messages of this chat (only when it has any — a cheap
                 // check; the full list is read on open and after every change).
                 if (repository.held.value[currentChatId].orEmpty().isNotEmpty()) repository.refreshHeld()
-                val messages = fetchWindow(currentChatId)
-                fetchedRows = messages.size
+                val asked = rereadAsked.get()
+                val messages = if (asked != rereadDone) fetchWindow(currentChatId).also { rereadDone = asked }
+                    else rangeLock.withLock { loadedRows }
                 val ownId = _uiState.value.ownId
                 val pendingIds = repository.pendingSendIds()
                 val uiMessages = messages.foldToBubbles(ownId, messageLabels).markWhispers(repository.whisperIds(currentChatId), strings.get(R.string.whisper_title)).let { mergeCallLog(it) }.withRunFlags().groupAlbums().applyPendingSending(pendingIds)
@@ -2057,6 +2134,7 @@ class ChatViewModel @Inject constructor(
                 listStamp = ConversationSnapshotCache.stamp()
                 _uiState.value = _uiState.value.copy(
                     messages = visibleMessages.withKnownStatus(),
+                    historyComplete = !hasOlder,
                     memberCount = memberCount,
                     chromeKnown = true,
                     peerId = resolvedPeerId,

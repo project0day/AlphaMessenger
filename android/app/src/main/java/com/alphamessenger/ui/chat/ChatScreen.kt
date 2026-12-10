@@ -2136,14 +2136,8 @@ fun ChatScreen(
                             selectionMode = selectionMode,
                             isSelected = selectedIds.contains(msg.id),
                             onSwipeReply = { if (!readerOnly) replyAndType(patched) },
-                            onQuoteTap = { quotedId ->
-                                // Index is in the reversed render list.
-                                val target = rendered.indexOfFirst { it.id == quotedId }
-                                if (target >= 0) {
-                                    scope.launch { ScrollCoordinator.execute(listState, ScrollIntent.JumpTo(target + typingLead)) }
-                                    highlightedId = quotedId
-                                }
-                            },
+                            // A quote far above the loaded rows is paged in first, as a search hit is.
+                            onQuoteTap = { quotedId -> jumpRequest = quotedId.substringBefore("#al") },
                             isHighlighted = highlightedId == msg.id,
                             mediaLoader = { ref -> viewModel.loadMediaTracked(ref, msg.id) },
                             cachedMediaPath = { ref -> viewModel.cachedMediaPath(ref) },
@@ -2264,7 +2258,7 @@ fun ChatScreen(
                     }
                 } else if (state.isRequest) {
                     item(key = "__request_notice__") { ChatRequestNotice(colors) }
-                } else if (!state.isLoading) {
+                } else if (!state.isLoading && state.historyComplete) {
                     item(key = "__e2ee_banner__") {
                         if (state.secretOrigin.isNotEmpty()) {
                             com.alphamessenger.ui.secret.SecretChatNotice(
@@ -2272,7 +2266,7 @@ fun ChatScreen(
                                 peerName = state.peerDisplayName,
                             )
                         } else {
-                            E2eeNotice(chatId, viewModel, isGroup = state.isGroup, colors = colors, isSaved = chatId == "saved_messages_local", isChannel = state.channel != null)
+                            E2eeNotice(postQuantum = state.postQuantum, isGroup = state.isGroup, colors = colors, isSaved = chatId == "saved_messages_local", isChannel = state.channel != null)
                         }
                     }
                 }
@@ -3676,8 +3670,7 @@ private fun DateDivider(label: String, colors: AlphaColorScheme) {
  *. Reassures the user that messages &
  *  calls are E2EE and only chat participants can read them. */
 @Composable
-private fun E2eeNotice(chatId: String, viewModel: ChatViewModel, isGroup: Boolean, colors: AlphaColorScheme, isSaved: Boolean = false, isChannel: Boolean = false) {
-    val postQuantum by androidx.compose.runtime.produceState(false, chatId) { value = viewModel.repository.isPostQuantum(chatId) }
+private fun E2eeNotice(postQuantum: Boolean, isGroup: Boolean, colors: AlphaColorScheme, isSaved: Boolean = false, isChannel: Boolean = false) {
     val text = stringResource(when {
         isSaved -> R.string.chat_e2ee_saved
         isChannel -> R.string.chat_e2ee_channel

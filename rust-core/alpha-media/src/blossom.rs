@@ -1885,7 +1885,13 @@ impl BlossomClient {
 
     /// The user's list when they keep one, else this client's own (the seed).
     pub fn all_servers(&self) -> Vec<String> {
-        let own = if self.include_own { own_servers() } else { Vec::new() };
+        // The project's archive holds only what its keeper is told to (the channel, sticker
+        // packs): a chat's files are never sent to it or looked for there, even when listed.
+        let own: Vec<String> = if self.include_own {
+            own_servers().into_iter().filter(|s| !project_server(s)).collect()
+        } else {
+            Vec::new()
+        };
         if !own.is_empty() {
             return own;
         }
