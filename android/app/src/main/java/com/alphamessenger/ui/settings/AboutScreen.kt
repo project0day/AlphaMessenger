@@ -113,6 +113,10 @@ fun AboutScreen(repository: AlphaCoreRepository, onBack: () -> Unit, onDoc: (Leg
             OptionDivider()
             OptionRow(stringResource(R.string.about_p_e2e), stringResource(R.string.about_p_e2e_sub), AlphaIcons.Outlined.Lock, Color(0xFF22C55E))
             OptionDivider()
+            OptionRow(stringResource(R.string.about_p_pq), stringResource(R.string.about_p_pq_sub), AlphaIcons.Outlined.Shield, Color(0xFF06B6D4))
+            OptionDivider()
+            OptionRow(stringResource(R.string.about_p_rotation), stringResource(R.string.about_p_rotation_sub), AlphaIcons.Outlined.Refresh, Color(0xFFA855F7))
+            OptionDivider()
             OptionRow(stringResource(R.string.about_p_network), stringResource(R.string.about_p_network_sub), AlphaIcons.Outlined.Hub, Color(0xFF5B7CFA))
             OptionDivider()
             OptionRow(stringResource(R.string.about_p_tracking), stringResource(R.string.about_p_tracking_sub), AlphaIcons.Outlined.VisibilityOff, Color(0xFFEC4899))
@@ -120,7 +124,7 @@ fun AboutScreen(repository: AlphaCoreRepository, onBack: () -> Unit, onDoc: (Leg
 
         OptionSection(stringResource(R.string.about_section_tech))
         OptionGroup {
-            OptionRow(stringResource(R.string.about_t_messages), "MLS (RFC 9420) · X25519 · AES-128-GCM", AlphaIcons.Outlined.Lock, Color(0xFF22C55E))
+            OptionRow(stringResource(R.string.about_t_messages), "MLS (RFC 9420) · X-Wing (X25519 + ML-KEM-768) · ChaCha20-Poly1305 · Ed25519", AlphaIcons.Outlined.Lock, Color(0xFF22C55E))
             OptionDivider()
             OptionRow(stringResource(R.string.about_t_network), stringResource(R.string.about_t_network_sub), AlphaIcons.Outlined.Hub, Color(0xFF5B7CFA))
             OptionDivider()

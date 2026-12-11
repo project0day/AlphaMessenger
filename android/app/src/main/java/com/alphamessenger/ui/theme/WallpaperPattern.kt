@@ -16,8 +16,14 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
@@ -58,6 +64,12 @@ data class PatternSpec(
     val stroke: Float,
     val blur: Float,
     val items: List<PatternItem>,
+    /** Figures are drawn centred on their own outline and sized by it, not by the 24-unit box (patterns laid out since this). */
+    val fit: Boolean = false,
+    /** How the figures take colour: flat ink, lit by a gradient, or cut out of a veil over one. */
+    val fx: PatternFx = PatternFx.FLAT,
+    /** The gradient for [fx]; empty = drawn from the ink. */
+    val fxColors: List<Color> = emptyList(),
 ) {
     fun bg(dark: Boolean) = if (dark) darkBg else lightBg
     fun ink(dark: Boolean) = if (dark) darkInk else lightInk
@@ -68,13 +80,17 @@ data class PatternSpec(
         put("dark", JSONObject().put("bg", hexes(darkBg)).put("ink", hex(darkInk)))
         put("deg", degrees.toDouble()).put("opacity", opacity.toDouble()).put("scale", scale.toDouble())
         put("stroke", stroke.toDouble()).put("blur", blur.toDouble())
+        if (fit) put("fit", true)
+        if (fx != PatternFx.FLAT) put("fx", fx.key)
+        if (fxColors.isNotEmpty()) put("fxc", hexes(fxColors))
         put("items", JSONArray().apply {
             items.forEach { i ->
                 put(JSONObject().apply {
                     if (i.motif != null && !i.raw) put("m", i.motif) else put("d", i.d)
-                    put("x", i.x.toDouble()).put("y", i.y.toDouble()).put("s", i.s.toDouble()).put("r", i.r.toDouble())
+                    // Rounded: a full tile of figures at float precision runs into MAX_JSON.
+                    put("x", round(i.x, 10f)).put("y", round(i.y, 10f)).put("s", round(i.s, 1000f)).put("r", round(i.r, 1f))
                     if (i.raw) put("raw", true)
-                    if (i.a < 1f) put("a", i.a.toDouble())
+                    if (i.a < 1f) put("a", round(i.a, 100f))
                 })
             }
         })
@@ -91,7 +107,8 @@ data class PatternSpec(
         private val PATH_CHARS = Regex("^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\\s+-]+$")
         private val HEX = Regex("^#?[0-9a-fA-F]{6}$")
 
-        private fun hex(c: Color) = "#%06X".format(c.toArgb() and 0xFFFFFF)
+        private fun round(v: Float, k: Float): Double = Math.round(v * k) / k.toDouble()
+        private fun hex(c: Color) ="#%06X".format(c.toArgb() and 0xFFFFFF)
         private fun hexes(l: List<Color>) = JSONArray().apply { l.forEach { put(hex(it)) } }
 
         /** A contour is accepted only if it is plain geometry and actually parses. */
@@ -140,7 +157,9 @@ data class PatternSpec(
             PatternSpec(
                 o.optString("name").take(32), tile, light.first, light.second, dark.first, dark.second,
                 num("deg", MESH, 360f, 180f), num("opacity", 0.03f, 0.7f, 0.18f), num("scale", 0.5f, 2f, 1f),
-                num("stroke", 0.6f, 5f, 1.8f), num("blur", 0f, 16f, 0f), items,
+                num("stroke", 0.6f, 5f, 1.8f), num("blur", 0f, 16f, 0f), items, o.optBoolean("fit", false),
+                PatternFx.of(o.optString("fx")),
+                o.optJSONArray("fxc")?.let { a -> (0 until minOf(a.length(), 4)).mapNotNull { colour(a.optString(it)) } }.orEmpty(),
             )
         }.getOrNull()
 
@@ -154,6 +173,15 @@ data class PatternSpec(
 }
 
 const val PATTERN_PREFIX = "pattern:"
+
+enum class PatternFx(val key: String) {
+    FLAT("flat"), GLOW("glow"), CUT("cut");
+
+    companion object {
+        /** Unknown values (a newer app's) fall back to flat ink. */
+        fun of(s: String?) = entries.firstOrNull { it.key == s?.lowercase() } ?: FLAT
+    }
+}
 
 /** [PatternSpec.degrees] for a mesh: soft patches of the colours in the corners (older apps draw it as a plain gradient). */
 const val MESH = -1f
@@ -198,40 +226,11 @@ val MOTIFS: Map<String, String> = mapOf(
     "g5" to "M10 6c-1 5-3 9-5 12M14 6c1 5 3 9 5 12",
     "g6" to "M7 7h10l-3 4M9 11h7c-1 4-4 7-8 8",
     "g7" to "M12 5v14M7 9h10M8 15l4-3 4 3",
-    // Alpha's own drawn figures.
-    "d_ghost" to "M6 21V11a6 6 0 0 1 12 0v10l-2-1.6-2 1.6-2-1.6-2 1.6-2-1.6zM9.5 11.2v1.4M14.5 11.2v1.4M11 15.4c.6.5 1.4.5 2 0",
-    "d_ghostwave" to "M5 21V12a5.5 5.5 0 0 1 11 0v9l-1.8-1.5-1.9 1.5-1.8-1.5-1.8 1.5-1.9-1.5zM8.3 12v1.2M12.7 12v1.2M9.6 15.6c.5.4 1.3.4 1.8 0M16 13.5c1.6-.3 2.8-1.5 3.2-3.2M18.2 8.8l1 1.5 1.6-.6",
-    "d_onion" to "M12 3.5c-.4 1.5-1.2 2.4-1.2 4M12 3.5c.4 1.5 1.2 2.4 1.2 4M12 7.5c4 2 7 5 7 8.8 0 2.6-3.1 4.4-7 4.4s-7-1.8-7-4.4C5 12.5 8 9.5 12 7.5zM12 9.3c-2.3 1.8-3.6 4.2-3.6 7.6M12 9.3c2.3 1.8 3.6 4.2 3.6 7.6M12 9.6v11",
-    "d_bubbleheart" to "M4 4.5h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9l-4 3v-3H4a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM12 14.6s-3.4-2-3.4-4.3a1.7 1.7 0 0 1 3.4-.8 1.7 1.7 0 0 1 3.4.8c0 2.3-3.4 4.3-3.4 4.3z",
-    "d_locksmile" to "M6 11h12a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 18 21H6a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 6 11zM8.5 11V8a3.5 3.5 0 0 1 7 0v3M9.5 14.6v.8M14.5 14.6v.8M10 17.4c1.1.9 2.9.9 4 0",
-    "d_keyheart" to "M7.5 6a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM10.8 12.3l9.2 6.2M17.2 16.6l-1.5 2.2M19.4 18.1l-1.4 2M7.5 11.6s-1.6-.9-1.6-2a.8.8 0 0 1 1.6-.4.8.8 0 0 1 1.6.4c0 1.1-1.6 2-1.6 2z",
-    "d_wingmail" to "M7 9h10v8H7zM7 9l5 4 5-4M7 10.5C4.5 9 2.6 9.6 2 11.4c1.6-.1 3 .4 5 1.8M7 13c-2-.6-3.4 0-4 1.4 1.4.2 2.7.4 4 .1M17 10.5c2.5-1.5 4.4-.9 5 .9-1.6-.1-3 .4-5 1.8M17 13c2-.6 3.4 0 4 1.4-1.4.2-2.7.4-4 .1",
-    "d_tower" to "M12 10v11M9 21h6M12 10l-3 11M12 10l3 11M10.3 16h3.4M11 9a1 1 0 1 0 2 0 1 1 0 1 0-2 0zM8.3 6.6a5 5 0 0 1 7.4 0M5.8 4.2a8.5 8.5 0 0 1 12.4 0",
-    "d_planet" to "M7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0zM4.2 15.6c-1.3-1.6 1.9-3.7 7.8-5.3s9.8-1.5 8.6.3M19.5 3.5v2.4M18.3 4.7h2.4M4.5 6.5v1.6M3.7 7.3h1.6",
-    "d_rocket" to "M12 2.8c3 2 4.5 5 4.5 9l-2 3.6h-5L7.5 11.8c0-4 1.5-7 4.5-9zM10.5 10a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0zM9.5 15.4 7 18.2l3-.6M14.5 15.4 17 18.2l-3-.6M11 18.6c0 1.2.5 2 1 2.6.5-.6 1-1.4 1-2.6",
-    "d_cat" to "M5 8.2 6 4l3.5 3a8 8 0 0 1 5 0L18 4l1 4.2c1 1.3 1.5 2.8 1.5 4.4 0 4.4-3.8 7.4-8.5 7.4s-8.5-3-8.5-7.4c0-1.6.5-3.1 1.5-4.4zM9 11.8v1M15 11.8v1M11.2 14.4h1.6l-.8.9zM12 15.3c0 .9-1 1.5-2 1.2M12 15.3c0 .9 1 1.5 2 1.2M4.2 14.3l-2.6-.4M4.6 16l-2.3.9M19.8 14.3l2.6-.4M19.4 16l2.3.9",
-    "d_coffee" to "M5 10h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 11.5h1.4a2.2 2.2 0 0 1 0 4.4H15.7M8.5 7.5c0-1 1-1.5 1-2.6M12 7.5c0-1 1-1.5 1-2.6M10.5 15.3s-1.7-1-1.7-2.1a.85.85 0 0 1 1.7-.4.85.85 0 0 1 1.7.4c0 1.1-1.7 2.1-1.7 2.1z",
-    "d_headphones" to "M4 15v-3a8 8 0 0 1 16 0v3M4 14h2.5a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM20 14h-2.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1H19a1 1 0 0 0 1-1z",
-    "d_camera" to "M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1zM8.5 13a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0zM17.5 10.5h1",
-    "d_crown" to "M4 19h16M4.5 16.5 3 8l5 3.6L12 5l4 6.6L21 8l-1.5 8.5zM12 13.6v.4",
-    "d_bolt" to "M13 3 6 13.5h5L10 21l8-11.5h-5.2z",
-    "d_rain" to "M7 16a4 4 0 0 1-.6-8 5.5 5.5 0 0 1 10.6 1.3A3.4 3.4 0 0 1 17 16zM9 19l-.8 2M12.5 19l-.8 2M16 19l-.8 2",
-    "d_moonstars" to "M15 4.5a7.5 7.5 0 1 0 4.5 13.4A8 8 0 0 1 15 4.5zM18.5 5v2.4M17.3 6.2h2.4M20.5 10.2v1.6M19.7 11h1.6",
-    "d_plant" to "M8 15h8l-1 6H9zM12 15V9M12 11.5c-1-3-4-4.2-6-3.2 1 2.6 3.5 3.6 6 3.2zM12 9.5c1-3 3.5-4.6 6-4-.6 2.6-3 4.2-6 4z",
-    "d_cactus" to "M10 20V7a2 2 0 0 1 4 0v13M10 14H8a2 2 0 0 1-2-2V9M14 11.5h2a2 2 0 0 0 2-2V7.5M7 20h10M11.2 9.5h.3M12.8 12.5h.3",
-    "d_icecream" to "M8 11.5h8L12 21zM8 11.5a4 4 0 0 1 8 0M9.4 7a3 3 0 0 1 5.4.5M10 14l2 2M13.4 13.4l.8.8",
-    "d_pizza" to "M4 6c5-2 11-2 16 0L12 21zM5.6 8.8c4.3-1.4 8.5-1.4 12.8 0M9.5 11.5a1 1 0 1 0 2 0 1 1 0 1 0-2 0zM12.5 14.5a1 1 0 1 0 2 0 1 1 0 1 0-2 0zM13.5 10.8h.4",
-    "d_donut" to "M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0zM10 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0zM6.6 9.4l1 .6M15.8 7.3l.5 1M17.6 13l1-.3M8 15.6l-.6.9M13 17l.3 1",
-    "d_notes" to "M9 17V6l10-2v11M9 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM19 15a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM9 9.5l10-2",
-    "d_gamepad" to "M7 9h10a4 4 0 0 1 3.9 4.9l-.7 3.2a2 2 0 0 1-3.5.8L15 16H9l-1.7 1.9a2 2 0 0 1-3.5-.8l-.7-3.2A4 4 0 0 1 7 9zM7.5 11.5v3M6 13h3M15.4 12.2h.2M17 14h.2",
-    "d_cool" to "M3.5 12a8.5 8.5 0 1 0 17 0 8.5 8.5 0 1 0-17 0zM6.5 10h4.5l-.5 2a1.6 1.6 0 0 1-3.2 0zM13 10h4.5l-.5 2a1.6 1.6 0 0 1-3.2 0zM11 10.5h2M9 16c1.8 1.4 4.2 1.4 6 0",
-    "d_sparkle2" to "M12 3c.6 4.5 2.4 6.3 7 7-4.6.7-6.4 2.5-7 7-.6-4.5-2.4-6.3-7-7 4.6-.7 6.4-2.5 7-7zM19 16.5v3M17.5 18h3",
-    "d_shieldok" to "M12 3l7 2.8v5.4c0 4.6-3 8-7 9.8-4-1.8-7-5.2-7-9.8V5.8zM9 12l2.2 2.2L15.5 10",
 )
 
 
-/** A figure by name: one of [MOTIFS], or an icon of the library. */
-fun motifPath(name: String): String? = MOTIFS[name] ?: PatternIcons.path(name)
+/** A figure by name: one of [MOTIFS], a drawn one, or an icon of the library. */
+fun motifPath(name: String): String? = MOTIFS[name] ?: DrawnMotifs.path(name) ?: PatternIcons.path(name)
 
 /**
  * The library of pattern figures shipped in assets (`pattern_icons.json`, open
@@ -252,46 +251,96 @@ object PatternIcons {
 
     fun path(name: String): String? = all[name]?.first
 
-    /** Icons whose name or words match [query] (English words), the closest first. */
+    /** Figures whose name or words match [query] (English words), the closest first; Alpha's drawn ones lead on a real match. */
     fun search(query: String, limit: Int = 60): List<String> {
-        val words = query.lowercase().split(Regex("[^a-z0-9-]+")).filter { it.length >= 2 }
+        val words = query.lowercase().split(Regex("[^a-z0-9_-]+")).filter { it.length >= 2 }
         if (words.isEmpty()) return emptyList()
-        return all.entries.mapNotNull { (name, v) ->
+        return (DrawnMotifs.all.entries + all.entries).mapNotNull { (name, v) ->
             val tags = v.second.split(',')
-            val parts = name.split('-')
+            val drawn = name.startsWith("d_")
+            val bare = name.removePrefix("d_")
+            val parts = bare.split('-')
             var score = 0
             for (w in words) score += when {
-                name == w -> 5
+                name == w || bare == w -> 5
                 w in parts -> 3
                 tags.any { it == w } -> 2
-                tags.any { it.contains(w) } || name.contains(w) -> 1
+                tags.any { it.contains(w) } || bare.contains(w) -> 1
                 else -> 0
             }
+            if (drawn && score >= 2) score += 4
             if (score > 0) name to score else null
         }.sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first.length }).take(limit).map { it.first }
     }
 }
 
 /**
- * Lays figures out over a tile the way a drawn wallpaper looks: evenly spread,
- * never touching (distances measured across the tile edges too, so the repeat
- * has no seams or clumps), the larger ones placed first, the figures dealt in
- * turn so each appears about as often, each with a little turn.
+ * A figure's real outline in its 24-unit box. Library icons sit off-centre and
+ * differ in extent, so a fitted pattern centres and sizes each by its outline.
+ */
+object MotifBounds {
+    /** The longer side of every fitted figure, in box units. */
+    const val FIT = 20f
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, android.graphics.RectF>()
+
+    fun of(d: String): android.graphics.RectF = cache.getOrPut(d) {
+        val r = android.graphics.RectF()
+        runCatching {
+            // Points on the drawn line itself: the control points of curves reach well past it.
+            val pts = PathParser().parsePathString(d).toPath().asAndroidPath().approximate(0.25f)
+            var i = 0
+            var first = true
+            while (i + 2 < pts.size) {
+                val x = pts[i + 1]; val y = pts[i + 2]
+                if (first) { r.set(x, y, x, y); first = false } else r.union(x, y)
+                i += 3
+            }
+        }
+        if (r.width() < 0.5f && r.height() < 0.5f) android.graphics.RectF(0f, 0f, 24f, 24f) else r
+    }
+
+    /**
+     * The factor that brings the outline's longer side towards [FIT]: part of the way only, so a small figure
+     * stays a little smaller; tiny accents (dots, sparks) keep their own size.
+     */
+    fun norm(b: android.graphics.RectF): Float {
+        val side = maxOf(b.width(), b.height())
+        if (side < 8f) return 1f
+        return Math.pow((FIT / side).toDouble(), 0.6).toFloat().coerceIn(0.8f, 1.8f)
+    }
+}
+
+/**
+ * Lays figures out over a tile the way a drawn wallpaper looks. Scatter: each
+ * figure goes to the spot farthest from the ones already there (best of many
+ * tries, measured across the tile edges so the repeat has no seams or clumps),
+ * the larger first, each by its real outline. Grid: a staggered lattice with a
+ * little play. Figures are dealt in turn so each appears about as often.
  */
 object PatternLayout {
-    enum class Density(val fill: Float) { SPARSE(0.16f), NORMAL(0.25f), DENSE(0.34f) }
-    enum class Size(val range: ClosedFloatingPointRange<Float>) { SMALL(0.6f..0.9f), MEDIUM(0.8f..1.2f), LARGE(1.1f..1.6f) }
+    enum class Density(val fill: Float) { SPARSE(0.15f), NORMAL(0.23f), DENSE(0.32f) }
+    enum class Size(val range: ClosedFloatingPointRange<Float>) { SMALL(0.7f..0.9f), MEDIUM(0.9f..1.15f), LARGE(1.15f..1.45f) }
+    enum class Arrange { SCATTER, GRID }
 
-    fun scatter(icons: List<String>, tile: Float, fill: Float, size: ClosedFloatingPointRange<Float>, rotate: Float, seed: Long): List<PatternItem> {
+    /** How far a fitted figure reaches from its centre at scale [sc]: between its half-side and half-diagonal. */
+    fun reachOf(d: String, sc: Float): Float {
+        val b = MotifBounds.of(d)
+        val n = MotifBounds.norm(b)
+        val w = b.width() * n
+        val h = b.height() * n
+        return 1.15f * sc * (0.25f * hypot(w, h) + 0.25f * maxOf(w, h))
+    }
+
+    fun scatter(
+        icons: List<String>, tile: Float, fill: Float, size: ClosedFloatingPointRange<Float>, rotate: Float, seed: Long,
+        arrange: Arrange = Arrange.SCATTER,
+        /** Each figure's ink strength varies down to this, for a little depth; 1 = all alike. */
+        depth: Float = 1f,
+    ): List<PatternItem> {
         val usable = icons.filter { motifPath(it) != null }.distinct()
         if (usable.isEmpty()) return emptyList()
         var s = seed and 0xFFFFFFFFL
         fun r(): Float { s = (s * 1664525L + 1013904223L) and 0xFFFFFFFFL; return s / 4294967296f }
-        // A figure fills about this much of its 24-unit box.
-        fun reach(sc: Float) = 12f * 1.15f * sc * 0.9f
-        val avg = (size.start + size.endInclusive) / 2f
-        val count = (fill * tile * tile / (Math.PI.toFloat() * reach(avg) * reach(avg))).roundToInt().coerceIn(6, 90)
-        val sizes = List(count) { size.start + r() * (size.endInclusive - size.start) }.sortedDescending()
         val bag = ArrayList<String>()
         fun next(): String {
             if (bag.isEmpty()) {
@@ -300,74 +349,131 @@ object PatternLayout {
             }
             return bag.removeAt(bag.size - 1)
         }
-        val placed = ArrayList<FloatArray>() // x, y, reach
-        val out = ArrayList<PatternItem>()
-        val gap = 3f
-        for (sc in sizes) {
-            val rr = reach(sc)
-            for (attempt in 0 until 60) {
-                val x = r() * tile
-                val y = r() * tile
-                val free = placed.none { p ->
-                    var dx = kotlin.math.abs(x - p[0])
-                    var dy = kotlin.math.abs(y - p[1])
-                    dx = minOf(dx, tile - dx); dy = minOf(dy, tile - dy)
-                    hypot(dx, dy) < rr + p[2] + gap
-                }
-                if (!free) continue
-                placed += floatArrayOf(x, y, rr)
-                val m = next()
-                out += PatternItem(motifPath(m)!!, x, y, sc, ((r() * 2f - 1f) * rotate).roundToInt().toFloat(), motif = m)
-                break
-            }
+        fun turn() = ((r() * 2f - 1f) * rotate).roundToInt().toFloat()
+        fun ink() = if (depth >= 1f) 1f else depth + r() * (1f - depth)
+        val avg = (size.start + size.endInclusive) / 2f
+        val typical = 1.15f * avg * (0.25f * hypot(MotifBounds.FIT, MotifBounds.FIT * 0.8f) + 0.25f * MotifBounds.FIT)
+        if (arrange == Arrange.GRID) {
+            val count = (fill * tile * tile / (Math.PI.toFloat() * typical * typical)).roundToInt().coerceIn(6, PatternSpec.MAX_ITEMS - 2)
+            return grid(count, tile, size, ::next, ::r, ::turn, ::ink)
         }
-        fillGaps(out, placed, tile, size, rotate, gap, ::reach, ::next, ::r)
-        return out
+        // Density is the free space kept between neighbours; widened when the tile would need more figures than a pattern holds.
+        var gap = ((0.40f - fill) * 70f).coerceIn(5f, 22f)
+        while (tile * tile * 0.78f / (Math.PI.toFloat() * (typical + gap / 2f) * (typical + gap / 2f)) > PatternSpec.MAX_ITEMS - 6) gap += 2f
+        return spread(tile, size, gap, usable, ::next, ::r, ::turn, ::ink)
     }
 
     /**
-     * Random throws leave holes. Each round puts a figure into the largest empty
-     * spot left (on a grid of candidate points, measured across the tile edges),
-     * sized to fit it, down to a small filler, until no hole that big remains.
-     * Clearances are updated only against the newest figure, so it stays fast.
+     * Fill to the brim: each figure goes into the largest empty spot left (on a fine
+     * grid of candidate points, distances across the tile edges, so the repeat has no
+     * seams), sized to that spot within the size range, until no spot is big enough
+     * for the smallest figure. Nothing is thrown away, so no holes are left behind.
      */
-    private fun fillGaps(
-        out: MutableList<PatternItem>, placed: MutableList<FloatArray>, tile: Float,
-        size: ClosedFloatingPointRange<Float>, rotate: Float, gap: Float,
-        reach: (Float) -> Float, next: () -> String, r: () -> Float,
-    ) {
-        val n = 40
+    private fun spread(
+        tile: Float, size: ClosedFloatingPointRange<Float>, gap: Float, usable: List<String>,
+        next: () -> String, r: () -> Float, turn: () -> Float, ink: () -> Float,
+    ): List<PatternItem> {
+        val n = 60
         val step = tile / n
-        val minReach = reach(size.start * 0.6f)
-        val maxReach = reach(size.endInclusive)
-        fun dist(x: Float, y: Float, p: FloatArray): Float {
-            var dx = kotlin.math.abs(x - p[0]); var dy = kotlin.math.abs(y - p[1])
+        val unit = HashMap<String, Float>()
+        fun reach1(d: String) = unit.getOrPut(d) { reachOf(d, 1f) }
+        val smallest = usable.mapNotNull { motifPath(it) }.minOf { reach1(it) } * size.start
+        // A little noise on the start keeps equal holes from filling in grid order.
+        val clear = FloatArray(n * n) { 1e6f + r() }
+        val out = ArrayList<PatternItem>()
+        fun torus(ax: Float, ay: Float, bx: Float, by: Float): Float {
+            var dx = kotlin.math.abs(ax - bx); var dy = kotlin.math.abs(ay - by)
             dx = minOf(dx, tile - dx); dy = minOf(dy, tile - dy)
-            return hypot(dx, dy) - p[2]
+            return hypot(dx, dy)
         }
-        val clear = FloatArray(n * n) { i ->
-            val x = (i % n + 0.5f) * step; val y = (i / n + 0.5f) * step
-            placed.minOfOrNull { dist(x, y, it) } ?: Float.MAX_VALUE
+        val placed = ArrayList<FloatArray>() // x, y, reach
+        fun exact(x: Float, y: Float): Float {
+            var b = Float.MAX_VALUE
+            for (p in placed) { val c = torus(x, y, p[0], p[1]) - p[2]; if (c < b) b = c }
+            return b
         }
         while (out.size < PatternSpec.MAX_ITEMS - 2) {
-            var best = -1
-            for (i in clear.indices) if (best < 0 || clear[i] > clear[best]) best = i
-            val room = clear[best] - gap
-            if (room < minReach) break
-            val rr = minOf(room, maxReach)
-            val x = (best % n + 0.5f) * step
-            val y = (best / n + 0.5f) * step
-            val p = floatArrayOf(x, y, rr)
-            placed += p
-            val m = next()
-            val sc = rr / (12f * 1.15f * 0.9f)
-            out += PatternItem(motifPath(m)!!, x, y, sc, ((r() * 2f - 1f) * rotate).roundToInt().toFloat(), motif = m)
+            var best = 0
+            for (i in 1 until clear.size) if (clear[i] > clear[best]) best = i
+            if (clear[best] - gap < smallest) break
+            // Off the candidate grid: the best of a few nearby points, so figures never line up in rows.
+            val x0 = (best % n + 0.5f) * step
+            val y0 = (best / n + 0.5f) * step
+            var x = x0; var y = y0; var bc = exact(x0, y0)
+            repeat(16) {
+                val px = (x0 + (r() * 2f - 1f) * step * 1.2f).mod(tile)
+                val py = (y0 + (r() * 2f - 1f) * step * 1.2f).mod(tile)
+                val c = exact(px, py)
+                if (c > bc) { bc = c; x = px; y = py }
+            }
+            val room = bc - gap
+            if (room < smallest) { clear[best] = -1f; continue }
+            // The next figure in turn, or a later one that fits this spot.
+            var m = next()
+            var d = motifPath(m)!!
+            var tries = 0
+            while (reach1(d) * size.start > room && tries < usable.size) { m = next(); d = motifPath(m)!!; tries++ }
+            if (reach1(d) * size.start > room) { clear[best] = -1f; continue }
+            // As large as the spot allows, near the top of the range: holes are filled, not dotted.
+            val sc = minOf(size.endInclusive * (0.88f + r() * 0.12f), room / reach1(d))
+            val reach = reach1(d) * sc
+            placed += floatArrayOf(x, y, reach)
+            out += PatternItem(d, x, y, sc, turn(), motif = m, a = ink())
             for (i in clear.indices) {
-                val d = dist((i % n + 0.5f) * step, (i / n + 0.5f) * step, p)
-                if (d < clear[i]) clear[i] = d
+                val c = torus((i % n + 0.5f) * step, (i / n + 0.5f) * step, x, y) - reach
+                if (c < clear[i]) clear[i] = c
             }
         }
+        return out
     }
+
+    private fun grid(
+        count: Int, tile: Float, size: ClosedFloatingPointRange<Float>,
+        next: () -> String, r: () -> Float, turn: () -> Float, ink: () -> Float,
+    ): List<PatternItem> {
+        // An even number of rows, so the half-cell stagger of odd rows wraps seamlessly.
+        val cols = kotlin.math.sqrt(count.toFloat()).roundToInt().coerceIn(3, 9)
+        val rows = (cols + cols % 2).coerceAtLeast(4)
+        val cw = tile / cols
+        val ch = tile / rows
+        val mid = (size.start + size.endInclusive) / 2f
+        val out = ArrayList<PatternItem>()
+        for (row in 0 until rows) for (col in 0 until cols) {
+            val m = next()
+            val d = motifPath(m) ?: continue
+            var sc = mid * (0.94f + r() * 0.12f)
+            // Never wider than its cell allows.
+            val room = 0.42f * minOf(cw, ch)
+            val reach = reachOf(d, sc)
+            if (reach > room) sc *= room / reach
+            val x = ((col + 0.5f + (row % 2) * 0.5f) * cw + (r() - 0.5f) * cw * 0.12f).mod(tile)
+            val y = ((row + 0.5f) * ch + (r() - 0.5f) * ch * 0.12f).mod(tile)
+            out += PatternItem(d, x, y, sc, turn(), motif = m, a = ink())
+        }
+        return out.take(PatternSpec.MAX_ITEMS)
+    }
+}
+
+/** How much of the tile the figures cover, by their real outline (for a density control's start). */
+fun PatternSpec.fillEstimate(): Float {
+    val covered = items.filter { !it.raw }.sumOf { val r = PatternLayout.reachOf(it.d, it.s); (Math.PI * r * r) }
+    return (covered / (tile * tile)).toFloat()
+}
+
+/**
+ * The same figures laid out again at [fill], keeping their size range, tilt and
+ * depth: density changes how many figures fill the tile, not how large it is.
+ * Connector lines of the old layout no longer fit and are left out.
+ */
+fun PatternSpec.relaid(fill: Float, seed: Long): PatternSpec {
+    val figures = items.filter { !it.raw && it.motif != null }
+    val names = figures.mapNotNull { it.motif }.distinct()
+    if (names.isEmpty()) return this
+    val lo = figures.minOf { it.s }
+    val hi = maxOf(figures.maxOf { it.s }, lo + 0.05f)
+    val tilt = figures.maxOf { kotlin.math.abs(it.r) }
+    val depth = figures.minOf { it.a }
+    return copy(items = PatternLayout.scatter(names, tile, fill, lo..hi, tilt, seed, depth = depth), fit = true)
 }
 
 /** A brand pattern: which figures, how they lie, and its colour pairs (light bg, ink, dark bg, ink). */
@@ -384,8 +490,8 @@ class PatternRecipe(
     /** The same seed always gives the same pattern. */
     fun spec(palette: Int = 0, seed: Long = defaultSeed): PatternSpec {
         val p = palettes[palette.coerceIn(0, palettes.size - 1)]
-        fun made(items: List<PatternItem>, stroke: Float) = PatternSpec(key, tile, listOf(Color(p[0])), Color(p[1]), listOf(Color(p[2])), Color(p[3]),
-            180f, opacity, 1f, stroke, 0f, items.take(PatternSpec.MAX_ITEMS))
+        fun made(items: List<PatternItem>, stroke: Float, fit: Boolean) = PatternSpec(key, tile, listOf(Color(p[0])), Color(p[1]), listOf(Color(p[2])), Color(p[3]),
+            180f, opacity, 1f, stroke, 0f, items.take(PatternSpec.MAX_ITEMS), fit)
         if (rain) {
             var s = seed and 0xFFFFFFFFL
             fun r(): Float { s = (s * 1664525L + 1013904223L) and 0xFFFFFFFFL; return s / 4294967296f }
@@ -404,11 +510,12 @@ class PatternRecipe(
                         a = if (k == 0) 1f else (0.85f - k * (0.75f / len)).coerceAtLeast(0.12f))
                 }
             }
-            return made(items, 1.6f)
+            // Glyph columns keep their box geometry: the streak reads by its rhythm, not by each glyph's size.
+            return made(items, 1.6f, fit = false)
         }
         val items = ArrayList(PatternLayout.scatter(set, tile, fill, size, rotate, seed))
         if (mesh) meshOf(items.filter { it.motif == "ring" || it.motif == "dot" })?.let { items.add(0, it) }
-        return made(items, 1.7f)
+        return made(items, 1.7f, fit = true)
     }
 
     private val defaultSeed: Long get() = 7L + PATTERN_RECIPES.indexOf(this) * 31L
@@ -437,7 +544,7 @@ class PatternRecipe(
 private fun pal(vararg p: Long): List<List<Long>> = p.toList().chunked(4)
 
 val PATTERN_RECIPES: List<PatternRecipe> = listOf(
-    PatternRecipe("drawn", R.string.pattern_drawn, 300f, listOf("d_ghost", "d_ghostwave", "d_onion", "d_bubbleheart", "d_locksmile", "d_keyheart", "d_wingmail", "d_tower", "d_planet", "d_rocket", "d_cat", "d_coffee", "d_headphones", "d_camera", "d_crown", "d_bolt", "d_rain", "d_moonstars", "d_plant", "d_cactus", "d_icecream", "d_pizza", "d_donut", "d_notes", "d_gamepad", "d_cool", "d_sparkle2", "d_shieldok"), 0.95f..1.35f,
+    PatternRecipe("drawn", R.string.pattern_drawn, 300f, listOf("d_ghost", "d_ghostwave", "d_onion", "d_bubbleheart", "d_locksmile", "d_keyheart", "d_wingmail", "d_tower", "d_planet", "d_rocket", "d_cat", "d_coffee", "d_headphones", "d_camera", "d_crown", "d_bolt", "d_rain", "d_moonstars", "d_plant", "d_cactus", "d_icecream", "d_pizza", "d_donut", "d_notes", "d_gamepad", "d_cool", "d_sparkle2", "d_shieldok", "d_heartshine", "d_starface", "d_cloud", "d_paperplane", "d_balloon", "d_wink", "d_bulb", "d_cupcake", "d_ufo", "d_spark"), 0.95f..1.35f,
         pal(0xFFECE7FB, 0xFF6D4FD6, 0xFF121019, 0xFFA78BFA, 0xFFE8F1EC, 0xFF2F7A5A, 0xFF0E1612, 0xFF8FD6B4, 0xFFF6ECE4, 0xFFA35A2C, 0xFF1B130E, 0xFFEAB08A),
         fill = 0.3f),
     PatternRecipe("matrix", R.string.pattern_matrix, 192f, listOf("g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "alpha"), 0.62f..0.78f,
@@ -448,40 +555,34 @@ val PATTERN_RECIPES: List<PatternRecipe> = listOf(
     PatternRecipe("net", R.string.pattern_net, 260f, listOf("ring", "ring", "ring", "dot", "signal", "radio-tower", "satellite-dish", "wifi", "globe"), 0.75f..1.2f,
         pal(0xFFE6F2F1, 0xFF2F8A84, 0xFF0F1B1D, 0xFF6FD3C6, 0xFFEEF0FB, 0xFF5560D0, 0xFF10121E, 0xFF9AA5FF, 0xFFF3EFE6, 0xFF9A6B23, 0xFF1B160E, 0xFFE2B56A),
         fill = 0.2f, mesh = true),
-    PatternRecipe("doodle", R.string.pattern_doodle, 300f, listOf("smile", "heart", "leaf", "bubble", "star", "music", "coffee", "camera", "cat", "sun", "cloud", "gift",
-        "plane", "rocket", "flower", "ghost", "headphones", "umbrella", "anchor", "paw-print", "gamepad-2", "lightbulb", "glasses", "crown", "moon"), 0.75f..1.15f,
+    PatternRecipe("doodle", R.string.pattern_doodle, 300f, listOf("d_wink", "d_heartshine", "d_leafvein", "d_chats", "d_starface", "d_note", "d_coffee", "d_camera", "d_cat", "d_sun", "d_cloud", "d_gift", "d_paperplane", "d_rocket", "d_daisy", "d_ghost", "d_headphones", "d_umbrella", "d_anchor", "d_paw", "d_controller", "d_bulb", "d_specs", "d_crown", "d_moonstars", "d_spark"), 0.75f..1.15f,
         pal(0xFFEEE9DC, 0xFF568D8C, 0xFF172A31, 0xFF75AAA5, 0xFFF4EAD9, 0xFFB0663A, 0xFF21160F, 0xFFE0A37A, 0xFFE9ECF1, 0xFF5A6270, 0xFF14171C, 0xFFA9B1BF),
         fill = 0.32f),
-    PatternRecipe("space", R.string.pattern_space, 300f, listOf("rocket", "orbit", "satellite", "moon", "moon-star", "sparkles", "sparkle", "sun", "telescope", "earth", "star", "cloud-moon", "dot", "plus"), 0.6f..1.3f,
+    PatternRecipe("space", R.string.pattern_space, 300f, listOf("d_rocket", "d_planet", "d_moonstars", "d_ufo", "d_astronaut", "d_comet", "d_starface", "d_telescope", "d_constellation", "d_alien", "d_spark", "d_spark", "dot", "plus"), 0.6f..1.3f,
         pal(0xFFE8EBF7, 0xFF3F4AA8, 0xFF0B0D1C, 0xFFC7CDFA, 0xFFF3EAFA, 0xFF8B3FB8, 0xFF120A1A, 0xFFE3B5FF, 0xFFE6F0F5, 0xFF22708F, 0xFF08141A, 0xFF9FE0F7),
         fill = 0.28f, rotate = 40f),
-    PatternRecipe("cafe", R.string.pattern_cafe, 300f, listOf("coffee", "cup-soda", "croissant", "cookie", "cake-slice", "donut", "ice-cream-cone", "sandwich", "popcorn",
-        "candy", "cherry", "apple", "citrus", "grape", "banana", "dessert", "milk", "wine"), 0.75f..1.15f,
+    PatternRecipe("cafe", R.string.pattern_cafe, 300f, listOf("d_coffee", "d_mug", "d_teapot", "d_croissant", "d_cupcake", "d_cookie", "d_donut", "d_icecream", "d_milkshake", "d_popsicle", "d_cherries", "d_lemon", "d_strawberry", "d_bread", "d_cake", "d_pizzaslice", "d_burger", "d_avocado"), 0.75f..1.15f,
         pal(0xFFF4ECE1, 0xFF8A5A34, 0xFF1C1611, 0xFFD9A774, 0xFFFCEFF1, 0xFFB4446A, 0xFF1E1015, 0xFFF0A3BC, 0xFFEFF5EA, 0xFF4F7F3A, 0xFF121A0E, 0xFFA9D68F),
         fill = 0.32f),
-    PatternRecipe("nature", R.string.pattern_nature, 300f, listOf("leaf", "trees", "tree-pine", "tree-deciduous", "flower", "flower-2", "sprout", "mountain", "sun", "cloud",
-        "bird", "fish", "bug", "snail", "rabbit", "squirrel", "feather", "clover", "shell", "rainbow", "snowflake", "droplet"), 0.7f..1.2f,
+    PatternRecipe("nature", R.string.pattern_nature, 300f, listOf("d_leafvein", "d_tree", "d_pine", "d_daisy", "d_tulip", "d_sunflower", "d_mushroom", "d_mountain", "d_sun", "d_cloud", "d_butterfly", "d_bee", "d_ladybug", "d_snail", "d_bird", "d_clover", "d_drop", "d_rainbow", "d_plant", "d_cactus"), 0.7f..1.2f,
         pal(0xFFEAF3E6, 0xFF3F7D3A, 0xFF0F1A0F, 0xFF8FD18A, 0xFFE8F1F5, 0xFF2C6E8A, 0xFF0B151A, 0xFF8CCBE6, 0xFFF6F0E2, 0xFF8A6A1F, 0xFF1A160B, 0xFFE0C36A),
         fill = 0.3f),
-    PatternRecipe("pets", R.string.pattern_pets, 280f, listOf("cat", "dog", "paw-print", "paw-print", "fish", "bone", "heart", "rabbit", "bird", "turtle", "squirrel", "rat", "egg"), 0.75f..1.25f,
+    PatternRecipe("pets", R.string.pattern_pets, 280f, listOf("d_cat", "d_dog", "d_paw", "d_paw", "d_fish", "d_bunny", "d_bird", "d_turtle", "d_chick", "d_heartshine", "d_bear", "d_pig"), 0.75f..1.25f,
         pal(0xFFF6EEE6, 0xFFA0603A, 0xFF1E140F, 0xFFE8AE85, 0xFFF0ECF8, 0xFF6A4FB5, 0xFF130F1D, 0xFFB9A4F2, 0xFFEAF2EE, 0xFF3D7A63, 0xFF0F1915, 0xFF8ED4B8),
         fill = 0.3f),
-    PatternRecipe("music", R.string.pattern_music, 280f, listOf("music", "music-2", "music-3", "music-4", "headphones", "guitar", "mic", "disc", "disc-3", "radio", "drum", "speaker", "audio-lines"), 0.75f..1.25f,
+    PatternRecipe("music", R.string.pattern_music, 280f, listOf("d_notes", "d_note", "d_headphones", "d_guitar", "d_mic", "d_drum", "d_vinyl", "d_radio", "d_cassette", "d_spark"), 0.75f..1.25f,
         pal(0xFFF1ECFA, 0xFF6B3FC0, 0xFF120D1C, 0xFFC4A8FF, 0xFFFBEDEA, 0xFFC0452D, 0xFF1E100D, 0xFFF4A28F, 0xFFE8F2F4, 0xFF20707E, 0xFF0A1517, 0xFF84D6E4),
         fill = 0.28f),
-    PatternRecipe("travel", R.string.pattern_travel, 300f, listOf("plane", "map", "compass", "tent", "mountain-snow", "camera", "luggage", "ship", "train-front", "car",
-        "map-pin", "ticket", "bike", "sailboat", "anchor", "caravan", "sun", "tree-palm"), 0.75f..1.2f,
+    PatternRecipe("travel", R.string.pattern_travel, 300f, listOf("d_airplane", "d_paperplane", "d_suitcase", "d_compass", "d_map", "d_pin", "d_car", "d_bike", "d_sailboat", "d_anchor", "d_tent", "d_hotballoon", "d_globe", "d_ticket", "d_camera", "d_palm", "d_mountain"), 0.75f..1.2f,
         pal(0xFFE6F0F7, 0xFF2D6A9A, 0xFF0B141B, 0xFF8EC2EA, 0xFFF7EFE3, 0xFFA3662A, 0xFF1C150D, 0xFFEAB878, 0xFFEAF4EC, 0xFF3A7D52, 0xFF0E1911, 0xFF92D7A8),
         fill = 0.3f),
-    PatternRecipe("party", R.string.pattern_party, 280f, listOf("gift", "party-popper", "cake", "candy", "sparkles", "star", "heart", "crown", "wine", "music", "cake-slice", "lollipop"), 0.75f..1.25f,
+    PatternRecipe("party", R.string.pattern_party, 280f, listOf("d_gift", "d_balloon", "d_popper", "d_cake", "d_cupcake", "d_partyhat", "d_heartshine", "d_crown", "d_trophy", "d_starface", "d_spark", "d_candy", "d_lollipop", "d_cocktail"), 0.75f..1.25f,
         pal(0xFFFBEEF4, 0xFFC0267A, 0xFF1C0F16, 0xFFF39AC7, 0xFFFFF4E0, 0xFFB7791F, 0xFF1D160A, 0xFFF2C66B, 0xFFEEF0FC, 0xFF4F5BD5, 0xFF0F1120, 0xFFA5ADFF),
         fill = 0.3f, rotate = 35f),
-    PatternRecipe("tech", R.string.pattern_tech, 300f, listOf("cpu", "wifi", "smartphone", "laptop", "gamepad-2", "headphones", "satellite-dish", "battery", "bluetooth", "code",
-        "terminal", "rocket", "bot", "keyboard", "mouse", "joystick", "radio-tower", "router"), 0.75f..1.2f,
+    PatternRecipe("tech", R.string.pattern_tech, 300f, listOf("d_phone", "d_laptop", "d_robot", "d_bulb", "d_wifi", "d_code", "d_watch", "d_controller", "d_tower", "d_headphones", "d_rocket", "d_spark"), 0.75f..1.2f,
         pal(0xFFE9EEF4, 0xFF3E5C7E, 0xFF0C1118, 0xFF93B6DD, 0xFFE7F5EA, 0xFF178A45, 0xFF06120A, 0xFF5EE59A, 0xFFF0EAFB, 0xFF7240D0, 0xFF0F0A19, 0xFFC1A3FF),
         fill = 0.28f, rotate = 20f),
-    PatternRecipe("winter", R.string.pattern_winter, 300f, listOf("snowflake", "snowflake", "snowman", "christmas-tree", "gift", "candle", "bell", "star", "sparkles", "sleigh",
-        "snowboarding", "mug", "cookie", "candy-cane", "deer", "ice-skating", "cloud-snow", "tree-pine"), 0.7f..1.25f,
+    PatternRecipe("winter", R.string.pattern_winter, 300f, listOf("d_snowflake", "d_snowflake", "d_snowman", "d_pine", "d_gift", "d_candle", "d_bell", "d_mug", "d_cookie", "d_penguin", "d_spark", "d_starface"), 0.7f..1.25f,
         pal(0xFFE8F1F8, 0xFF2F6E9E, 0xFF0A1219, 0xFF9CCBF0, 0xFFF7ECEC, 0xFFB03A3A, 0xFF1C0E0E, 0xFFF0A0A0, 0xFFEAF4EE, 0xFF2E7550, 0xFF0C1710, 0xFF8FD6AE),
         fill = 0.3f),
     PatternRecipe("keys", R.string.pattern_keys, 260f, listOf("lock", "key", "shield", "key-round", "fingerprint", "eye", "dot", "plus"), 0.8f..1.3f,
@@ -508,8 +609,10 @@ fun renderPatternTile(spec: PatternSpec, ink: Color, density: Float): ImageBitma
     val paths = HashMap<String, android.graphics.Path>()
     for (it in spec.items) {
         val path = paths.getOrPut(it.d) { PathParser().parsePathString(it.d).toPath().asAndroidPath() }
-        val unit = if (it.raw) k else k * it.s * 1.15f
-        paint.strokeWidth = spec.stroke * density / unit
+        val box = if (spec.fit && !it.raw) MotifBounds.of(it.d) else null
+        val unit = if (it.raw) k else k * it.s * 1.15f * (box?.let { b -> MotifBounds.norm(b) } ?: 1f)
+        // A cut line must be wide enough for the colour under it to read.
+        paint.strokeWidth = spec.stroke * (if (spec.fx == PatternFx.CUT) 1.6f else 1f) * density / unit
         paint.alpha = (it.a * 255).roundToInt()
         for (ox in -1..1) for (oy in -1..1) {
             c.save()
@@ -520,7 +623,7 @@ fun renderPatternTile(spec: PatternSpec, ink: Color, density: Float): ImageBitma
                 c.translate((it.x + ox * spec.tile) * k, (it.y + oy * spec.tile) * k)
                 c.rotate(it.r)
                 c.scale(unit, unit)
-                c.translate(-12f, -12f)
+                if (box != null) c.translate(-box.centerX(), -box.centerY()) else c.translate(-12f, -12f)
             }
             c.drawPath(path, paint)
             c.restore()
@@ -550,11 +653,39 @@ fun PatternWallpaper(spec: PatternSpec, modifier: Modifier = Modifier, dark: Boo
                     layout(c.maxWidth, c.maxHeight) { p.place(-e, -e) }
                 }
                 .then(if (spec.blur > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(spec.blur.dp, BlurredEdgeTreatment.Unbounded) else Modifier)
+                .then(if (spec.fx == PatternFx.FLAT) Modifier else Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen })
                 .drawBehind {
-                    drawRect(ShaderBrush(ImageShader(bmp, TileMode.Repeated, TileMode.Repeated)), alpha = spec.opacity)
+                    val figures = ShaderBrush(ImageShader(bmp, TileMode.Repeated, TileMode.Repeated))
+                    when (spec.fx) {
+                        PatternFx.FLAT -> drawRect(figures, alpha = spec.opacity)
+                        PatternFx.GLOW -> {
+                            drawRect(figures, alpha = (spec.opacity * 2.4f).coerceAtMost(0.9f))
+                            drawRect(vivid(spec, dark, size), blendMode = BlendMode.SrcIn)
+                        }
+                        PatternFx.CUT -> {
+                            // A veil of the ground with the figures cut out of it, the gradient showing through.
+                            val bg = spec.bg(dark)
+                            val veil = if (bg.size < 2) SolidColor(bg.first()) else Brush.linearGradient(bg, Offset.Zero, Offset(0f, size.height))
+                            drawRect(veil, alpha = 0.9f)
+                            drawRect(figures, alpha = (spec.opacity * 3.2f).coerceAtMost(1f), blendMode = BlendMode.DstOut)
+                            drawRect(vivid(spec, dark, size), blendMode = BlendMode.DstOver)
+                        }
+                    }
                 },
         )
     }
+}
+
+/** The gradient that lights or shows through the figures: the spec's own colours, else three hues around the ink. */
+private fun vivid(spec: PatternSpec, dark: Boolean, size: androidx.compose.ui.geometry.Size): Brush {
+    val colours = spec.fxColors.takeIf { it.size >= 2 } ?: run {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV((spec.fxColors.firstOrNull() ?: spec.ink(dark)).toArgb(), hsv)
+        val sat = maxOf(hsv[1], if (dark) 0.6f else 0.75f)
+        val value = if (dark) 1f else 0.78f
+        listOf(-32f, 0f, 42f).map { dh -> Color(android.graphics.Color.HSVToColor(floatArrayOf((hsv[0] + dh + 360f) % 360f, sat, value))) }
+    }
+    return Brush.linearGradient(colours, Offset.Zero, Offset(size.width, size.height))
 }
 
 /** Patterns the user keeps (made in the editor or offered by the assistant), newest first, at most [MAX]. */

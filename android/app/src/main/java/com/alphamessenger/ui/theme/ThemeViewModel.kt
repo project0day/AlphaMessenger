@@ -35,11 +35,13 @@ private val KEY_ACTIVE_CUSTOM = stringPreferencesKey("active_custom_theme")
 /** The pair the quick switch moves between: "v:<variant>" or "c:<own theme id>". */
 private val KEY_DAY_THEME = stringPreferencesKey("day_theme")
 private val KEY_NIGHT_THEME = stringPreferencesKey("night_theme")
+/** The theme and style last put on by a theme ("id|style"), so it goes on once, not on every start. */
+private val KEY_STYLE_ON = stringPreferencesKey("theme_style_on")
 
 private fun parseCustomThemes(raw: String?): List<CustomTheme> =
     raw.orEmpty().lines().mapNotNull { line ->
         val id = line.substringBefore('|', "")
-        if (id.isBlank()) null else CustomTheme.decode(line.substringAfter('|'), id)
+        if (id.isBlank()) null else CustomTheme.fromStored(line.substringAfter('|'), id)
     }
 
 /**
@@ -63,7 +65,8 @@ val SYSTEM_LIGHT_THEME = AlphaThemeVariant.DAYLIGHT
 
 @HiltViewModel
 class ThemeViewModel @Inject constructor(
-    private val dataStore: DataStore<Preferences>
+    private val dataStore: DataStore<Preferences>,
+    @dagger.hilt.android.qualifiers.ApplicationContext private val app: android.content.Context,
 ) : ViewModel() {
 
     /**
@@ -197,6 +200,32 @@ class ThemeViewModel @Inject constructor(
     // keeps what the user had instead of falling back to the defaults.
     init { viewModelScope.launch { dataStore.edit { keepAsPair(it, overwrite = false) } } }
 
+    // A theme's style goes on when the theme does (from any path: Apply, the list, the
+    // day/night switch, the device's mode), once per theme and style, so later slider
+    // changes stay the user's until another styled theme comes on.
+    init {
+        viewModelScope.launch {
+            activeCustom.collect { t ->
+                val st = t?.style ?: return@collect
+                val mark = t.id + "|" + st.encode()
+                var fresh = false
+                dataStore.edit { prefs ->
+                    if (prefs[KEY_STYLE_ON] == mark) return@edit
+                    fresh = true
+                    prefs[KEY_STYLE_ON] = mark
+                    st.radius?.let { prefs[KEY_BUBBLE_RADIUS] = it.coerceIn(BUBBLE_RADIUS_MIN, BUBBLE_RADIUS_MAX) }
+                    st.tailBottom?.let { prefs[KEY_BUBBLE_TAIL_BOTTOM] = it }
+                    st.textScale?.let { prefs[KEY_MSG_SCALE] = it.coerceIn(MSG_FONT_MIN, MSG_FONT_MAX) }
+                }
+                if (fresh) st.applyPanels(app)
+            }
+        }
+    }
+
+    /** What is set now in Appearance, for a theme to carry. */
+    fun currentStyle(dark: Boolean): ThemeStyle =
+        ThemeStyle.current(app, bubbleRadius.value, bubbleTailBottom.value, messageFontScale.value, dark)
+
     // ── Own themes ────────────────────────────────────────────────────
 
     /** The themes that can be put on by id: the user's own, then the collection's. */
@@ -208,7 +237,7 @@ class ThemeViewModel @Inject constructor(
             dataStore.edit { prefs ->
                 val list = parseCustomThemes(prefs[KEY_CUSTOM_THEMES])
                 val next = if (list.any { it.id == t.id }) list.map { if (it.id == t.id) t else it } else (list + t).takeLast(20)
-                prefs[KEY_CUSTOM_THEMES] = next.joinToString("\n") { it.id + "|" + it.encode() }
+                prefs[KEY_CUSTOM_THEMES] = next.joinToString("\n") { it.id + "|" + CustomTheme.stored(it) }
                 prefs[KEY_ACTIVE_CUSTOM] = t.id
                 prefs[if (t.isLight) KEY_DAY_THEME else KEY_NIGHT_THEME] = "c:" + t.id
             }
@@ -231,7 +260,7 @@ class ThemeViewModel @Inject constructor(
         viewModelScope.launch {
             dataStore.edit { prefs ->
                 prefs[KEY_CUSTOM_THEMES] = parseCustomThemes(prefs[KEY_CUSTOM_THEMES]).filter { it.id != id }
-                    .joinToString("\n") { it.id + "|" + it.encode() }
+                    .joinToString("\n") { it.id + "|" + CustomTheme.stored(it) }
                 if (prefs[KEY_ACTIVE_CUSTOM] == id) prefs.remove(KEY_ACTIVE_CUSTOM)
                 // A day or night slot that named it falls back to the built-in one of its kind.
                 for (slot in listOf(KEY_DAY_THEME, KEY_NIGHT_THEME)) if (prefs[slot] == "c:" + id) prefs.remove(slot)

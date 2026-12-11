@@ -88,6 +88,8 @@ fun CustomThemeEditor(
     isNew: Boolean,
     wallpaper: ChatWallpaper,
     msgFontFactor: Float,
+    /** Appearance as set now (bubbles, text, glass), for the theme to carry; the argument is "dark". */
+    currentStyle: (Boolean) -> com.alphamessenger.ui.theme.ThemeStyle,
     onBack: () -> Unit,
     onSave: (CustomTheme) -> Unit,
     onDelete: (() -> Unit)?,
@@ -188,6 +190,15 @@ fun CustomThemeEditor(
             Swatches(TICKS, t.tick, auto = true, onPick = { t = t.copy(tick = it) }, onCustom = { picking = (t.tick ?: scheme.success) to { c -> t = t.copy(tick = c) } })
         }
 
+        OptionSection(stringResource(R.string.theme_editor_style))
+        OptionGroup {
+            com.alphamessenger.ui.components.OptionSwitchRow(
+                stringResource(R.string.theme_editor_style_take), stringResource(R.string.theme_editor_style_hint),
+                t.style != null, { on -> t = t.copy(style = if (on) currentStyle(!t.isLight) else null) },
+            )
+        }
+        t.style?.let { st -> OptionNote(styleSummary(st)) }
+
         OptionSection(stringResource(R.string.theme_editor_name))
         OutlinedTextField(
             value = name, onValueChange = { name = it.replace("\n", " ").replace(";", " ").take(32) },
@@ -224,6 +235,17 @@ fun CustomThemeEditor(
         ColorPickerDialog(initial, onDismiss = { picking = null }, onPick = { set(it); picking = null })
     }
 }
+
+/** A theme's style in one line: corners, tail, text size, glass. */
+@Composable
+internal fun styleSummary(st: com.alphamessenger.ui.theme.ThemeStyle): String = listOfNotNull(
+    st.radius?.let { stringResource(R.string.theme_style_radius, it.toInt()) },
+    st.tailBottom?.let { stringResource(if (it) R.string.theme_style_tail_bottom else R.string.theme_style_tail_top) },
+    st.textScale?.let { stringResource(R.string.theme_style_text, (it * 100).toInt()) },
+    st.glass?.let {
+        stringResource(when (it) { "frost" -> R.string.theme_style_glass_frost; "dim" -> R.string.theme_style_glass_dim; else -> R.string.theme_style_glass_solid })
+    },
+).joinToString(" · ")
 
 /** A row of colour dots: optional "auto", the palette, and "+" for any colour. */
 @Composable

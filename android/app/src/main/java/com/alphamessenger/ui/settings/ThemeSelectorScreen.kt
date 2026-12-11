@@ -175,7 +175,7 @@ fun ThemeSelectorScreen(
     var deletingTheme by remember { androidx.compose.runtime.mutableStateOf<CustomTheme?>(null) }
     editingTheme?.let { (start, isNew) ->
         CustomThemeEditor(
-            start = start, isNew = isNew, wallpaper = wallpaper, msgFontFactor = msgScale,
+            start = start, isNew = isNew, wallpaper = wallpaper, msgFontFactor = msgScale, currentStyle = { dark -> themeViewModel.currentStyle(dark) },
             onBack = { editingTheme = null },
             onSave = { t -> hapticTick(ctx); themeViewModel.saveCustomTheme(t); editingTheme = null },
             onDelete = if (isNew) null else ({ themeViewModel.deleteCustomTheme(start.id); editingTheme = null }),

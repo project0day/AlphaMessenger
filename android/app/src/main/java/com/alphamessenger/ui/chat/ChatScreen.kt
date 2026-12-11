@@ -2026,7 +2026,7 @@ fun ChatScreen(
                     if (msg.assistantThinking != null) {
                         com.alphamessenger.assistant.AssistantThinkingRow(msg.assistantThinking, colors)
                     } else if (msg.assistantFooter != null) {
-                        com.alphamessenger.assistant.AssistantAnswerFooter(msg.assistantFooter, colors) { viewModel.assistant.regenerate(chatId) }
+                        com.alphamessenger.assistant.AssistantAnswerFooter(chatId, msg.assistantFooter, colors) { viewModel.assistant.regenerate(chatId) }
                     } else if (isAssistant && com.alphamessenger.assistant.liveGenOf(msg.id) != null) {
                         com.alphamessenger.assistant.AssistantGenPlaceholder(com.alphamessenger.assistant.liveGenOf(msg.id)!!, colors)
                     } else if (isAssistant && com.alphamessenger.assistant.wallpaperRowPath(msg) != null) {

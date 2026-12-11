@@ -802,9 +802,10 @@ private fun errorWords(e: AssistantError): Pair<String, String> = when (e.kind) 
  * then what the answer cost, as the service counted it.
  */
 @Composable
-fun AssistantAnswerFooter(f: com.alphamessenger.ui.chat.AssistantFooterUi, colors: AlphaColorScheme, onRegenerate: () -> Unit) {
+fun AssistantAnswerFooter(chatId: String, f: com.alphamessenger.ui.chat.AssistantFooterUi, colors: AlphaColorScheme, onRegenerate: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val fill = if (f.newest) AssistantStore.contextFill.collectAsState().value[chatId.substringBefore('~')] else null
     Row(
         Modifier.padding(start = 10.dp, top = 1.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -815,12 +816,37 @@ fun AssistantAnswerFooter(f: com.alphamessenger.ui.chat.AssistantFooterUi, color
             android.widget.Toast.makeText(ctx, ctx.getString(R.string.common_copied_to_clipboard), android.widget.Toast.LENGTH_SHORT).show()
         }
         if (f.newest) FooterAction(com.alphamessenger.ui.icons.AlphaIcons.Outlined.Refresh, stringResource(R.string.assistant_regenerate), colors, onRegenerate)
+        fill?.let { ContextRing(it, colors) }
         f.usage?.let { u ->
             Text(
                 usageText(u), color = colors.textMuted, fontSize = 11.5.sp,
                 modifier = Modifier.padding(start = 6.dp),
             )
         }
+    }
+}
+
+/** How full the context is; at a full ring the older messages get summarized. */
+@Composable
+private fun ContextRing(fill: Float, colors: AlphaColorScheme) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val percent = (fill * 100).toInt()
+    val tint = if (fill >= 0.85f) colors.danger else colors.accent
+    val track = colors.textMuted.copy(alpha = 0.25f)
+    Row(
+        Modifier.clip(RoundedCornerShape(12.dp))
+            .clickable {
+                android.widget.Toast.makeText(ctx, ctx.getString(R.string.assistant_context_fill, percent), android.widget.Toast.LENGTH_LONG).show()
+            }
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.size(14.dp)) {
+            val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            drawCircle(track, style = Stroke(width = 2.dp.toPx()))
+            if (fill > 0f) drawArc(tint, -90f, 360f * fill, useCenter = false, style = stroke)
+        }
+        Text("$percent%", color = colors.textMuted, fontSize = 11.5.sp, modifier = Modifier.padding(start = 4.dp))
     }
 }
 
@@ -956,7 +982,7 @@ private fun PanelLabel(text: String, colors: AlphaColorScheme) {
 }
 
 @Composable
-private fun Segments(labels: List<String>, selected: Int, colors: AlphaColorScheme, onPick: (Int) -> Unit) {
+internal fun Segments(labels: List<String>, selected: Int, colors: AlphaColorScheme, onPick: (Int) -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.bgTertiary).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1007,7 +1033,7 @@ private fun PanelSwitch(icon: androidx.compose.ui.graphics.vector.ImageVector, t
     }
 }
 
-private fun thinkingShort(level: AssistantThinking): Int = when (level) {
+internal fun thinkingShort(level: AssistantThinking): Int = when (level) {
     AssistantThinking.AUTO -> R.string.assistant_think_auto_short
     AssistantThinking.OFF -> R.string.assistant_think_off_short
     AssistantThinking.LOW -> R.string.assistant_think_low

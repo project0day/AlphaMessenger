@@ -1136,6 +1136,7 @@ class ChatViewModel @Inject constructor(
         if (switchingChat) transfers.clearConsidered()
         currentChatId = chatId
         if (switchingChat) _attention.value = null
+        if (com.alphamessenger.assistant.isAssistantChat(chatId)) refreshAssistantFill()
         viewModelScope.launch(Dispatchers.IO) {
             // First render depends on EXACTLY two inputs: messages + ownId. The draft
             // is composer state (secondary) — it is restored AFTER the list is painted,
@@ -4457,8 +4458,15 @@ class ChatViewModel @Inject constructor(
             // From the database, after any reload already under way: one begun before the
             // move would otherwise put the old conversation back on screen.
             if (moved) reloadNow()
+            refreshAssistantFill()
             kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(moved) }
         }
+    }
+
+    /** The ring under the newest answer: how near the next summary is. */
+    private fun refreshAssistantFill() {
+        val id = currentChatId
+        viewModelScope.launch(Dispatchers.IO) { runCatching { assistant.refreshFill(id) } }
     }
 
     fun openAssistantConversation(conversationId: String) {
@@ -4469,6 +4477,7 @@ class ChatViewModel @Inject constructor(
             runCatching { repository.assistantOpenConversation(profile.id, conversationId) }
             ConversationSnapshotCache.clear(id)
             reloadNow()
+            refreshAssistantFill()
         }
     }
 

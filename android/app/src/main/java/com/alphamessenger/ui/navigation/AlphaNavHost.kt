@@ -786,6 +786,7 @@ fun AlphaNavHost(
                 repository = vm.repository,
                 newCouncil = raw == "new-council",
                 onBack = { navController.popBackStack() },
+                onJournal = { navController.navigate(AlphaRoute.AssistantJournal.route) },
                 onOpenChat = { chat ->
                     // A bot made from the bot list opens over that list.
                     if (!navController.returnTo { it.destination.route == AlphaRoute.Chat.route && it.arguments?.getString("chatId") == chat })

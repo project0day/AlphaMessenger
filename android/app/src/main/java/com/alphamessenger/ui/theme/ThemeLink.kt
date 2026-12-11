@@ -63,6 +63,13 @@ fun ThemeLinkHost() {
     val scheme = remember(theme) { theme.scheme() }
     // The theme's own pattern, when it brings one, instead of the background set now.
     val shown = theme.pattern?.let { ChatWallpaper.Pattern(it.id(), it) } ?: wallpaper
+    // The preview wears the theme's own bubbles and text when it brings them.
+    val st = theme.style
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalBubbleRadius provides (st?.radius?.dp ?: LocalBubbleRadius.current),
+        LocalBubbleTailBottom provides (st?.tailBottom ?: LocalBubbleTailBottom.current),
+        LocalMessageFontScale provides (st?.textScale ?: LocalMessageFontScale.current),
+    ) {
     com.alphamessenger.ui.settings.ThemeLinkPreview(
         name = theme.name.ifBlank { stringResource(R.string.theme_card_title) },
         scheme = scheme,
@@ -76,6 +83,12 @@ fun ThemeLinkHost() {
         },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            st?.let {
+                Text(
+                    stringResource(R.string.theme_style_with, com.alphamessenger.ui.settings.styleSummary(it)),
+                    color = colors.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp),
+                )
+            }
             // The channel's owner can put the theme into Alpha's channel for everyone.
             if (com.alphamessenger.ui.feed.FeedStore.isOwner) {
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -102,12 +115,13 @@ fun ThemeLinkHost() {
             }
         }
     }
+    }
 }
 
 
-/** The first theme link in [text], if any. */
+/** The first theme link in [text], if any: the colours, then optionally the pattern and the style. */
 fun extractThemeLink(text: String): String? =
-    Regex(Regex.escape(THEME_LINK_PREFIX) + """[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)?""").find(text)?.value
+    Regex(Regex.escape(THEME_LINK_PREFIX) + """[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+){0,2}""").find(text)?.value
 
 /**
  * A theme in a message: its colours on a tiny chat, its name, and "View" (the

@@ -36,6 +36,8 @@ data class CustomTheme(
     val panels: Color? = null,
     /** A chat pattern that comes with the theme (applied with it); travels after a "." in the link. */
     val pattern: PatternSpec? = null,
+    /** Bubbles, text and glass put on with the theme; travels last in the link, so older apps simply drop it. */
+    val style: ThemeStyle? = null,
 ) {
     /** Light or dark: a chosen background decides, so text always reads on it. */
     val isLight: Boolean get() = background?.let { it.luminance() > 0.45f } ?: light
@@ -96,7 +98,9 @@ data class CustomTheme(
         return android.util.Base64.encodeToString(raw.toByteArray(), B64)
     }
 
-    fun link(): String = THEME_LINK_PREFIX + encode() + (pattern?.let { "." + it.id().removePrefix(PATTERN_PREFIX) } ?: "")
+    fun link(): String = THEME_LINK_PREFIX + encode() +
+        (pattern?.let { "." + it.id().removePrefix(PATTERN_PREFIX) } ?: "") +
+        (style?.takeIf { !it.isEmpty }?.let { "." + STYLE_MARK + android.util.Base64.encodeToString(it.encode().toByteArray(), B64) } ?: "")
 
     companion object {
         private const val B64 = android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
@@ -117,10 +121,28 @@ data class CustomTheme(
 
         fun fromLink(link: String): CustomTheme? =
             link.takeIf { it.startsWith(THEME_LINK_PREFIX) }?.removePrefix(THEME_LINK_PREFIX)?.let { code ->
-                val (theme, pat) = code.split(".", limit = 2).let { it[0] to it.getOrNull(1) }
-                // A pattern that does not pass its checks is dropped; the colours still come.
-                decode(theme)?.copy(pattern = pat?.let { PatternSpec.fromId(PATTERN_PREFIX + it) })
+                val parts = code.split(".")
+                // A pattern (base64 JSON, "ey…") or a style ("s…") that fails its checks is dropped; the colours still come.
+                val pat = parts.drop(1).firstOrNull { !it.startsWith(STYLE_MARK) }
+                val st = parts.drop(1).firstOrNull { it.startsWith(STYLE_MARK) }
+                decode(parts[0])?.copy(
+                    pattern = pat?.let { PatternSpec.fromId(PATTERN_PREFIX + it) },
+                    style = st?.let { styleOf(it.removePrefix(STYLE_MARK)) },
+                )
             }
+
+        private fun styleOf(b64: String): ThemeStyle? =
+            runCatching { ThemeStyle.decode(String(android.util.Base64.decode(b64, B64))) }.getOrNull()
+
+        /** Storage line for the user's own themes: the code, then "|" and the style when there is one. */
+        fun stored(t: CustomTheme): String = t.encode() + (t.style?.takeIf { !it.isEmpty }?.let { "|" + it.encode() } ?: "")
+
+        fun fromStored(line: String, id: String): CustomTheme? {
+            val code = line.substringBefore('|')
+            return decode(code, id)?.copy(style = ThemeStyle.decode(line.substringAfter('|', "")))
+        }
+
+        private const val STYLE_MARK = "s"
 
         fun newId() = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
 

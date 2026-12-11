@@ -44,8 +44,12 @@ import com.alphamessenger.ui.components.OptionScreen
 import com.alphamessenger.ui.stories.SliderBar
 import com.alphamessenger.ui.theme.AlphaTheme
 import com.alphamessenger.ui.theme.PATTERN_RECIPES
+import com.alphamessenger.ui.theme.PatternFx
 import com.alphamessenger.ui.theme.PatternSpec
 import com.alphamessenger.ui.theme.PatternWallpaper
+import com.alphamessenger.ui.theme.fillEstimate
+import com.alphamessenger.ui.theme.relaid
+import kotlin.math.roundToInt
 
 /**
  * Appearance → Chat background → a pattern: one of Alpha's or one kept before,
@@ -66,9 +70,12 @@ fun PatternEditorScreen(start: PatternSpec?, startRecipe: Int, onBack: () -> Uni
     var stroke by remember { mutableFloatStateOf(base0.stroke) }
     var dark by remember { mutableStateOf(cs.bgPrimary.luminance() < 0.5f) }
 
+    var fx by remember { mutableStateOf(base0.fx) }
+    // -1: the layout as it came; else figures laid out again to cover this much of the tile.
+    var fill by remember { mutableFloatStateOf(-1f) }
     var own by remember { mutableStateOf(false) }
     fun pick(i: Int) {
-        recipe = i; palette = 0; seed = -1L; own = false
+        recipe = i; palette = 0; seed = -1L; own = false; fill = -1f
         val s = PATTERN_RECIPES[i].spec(0)
         opacity = s.opacity; stroke = s.stroke
     }
@@ -98,7 +105,9 @@ fun PatternEditorScreen(start: PatternSpec?, startRecipe: Int, onBack: () -> Uni
     val hsv = remember { Hsv.of(Color.Black) }
     androidx.compose.runtime.LaunchedEffect(own, target, dark) { if (own) hsv.set(colorOf(target)) }
 
-    val spec = base.copy(blur = blur, opacity = opacity, scale = scale, stroke = stroke).let {
+    val rain = recipe >= 0 && PATTERN_RECIPES[recipe].rain
+    val laid = remember(base, fill) { if (fill < 0f || rain) base else base.relaid(fill, if (seed < 0) 11L else seed) }
+    val spec = laid.copy(blur = blur, opacity = opacity, scale = scale, stroke = stroke, fx = fx).let {
         if (!own) it else it.copy(lightBg = lightBg.toList(), lightInk = lightInk, darkBg = darkBg.toList(), darkInk = darkInk, degrees = degrees)
     }
 
@@ -241,7 +250,28 @@ fun PatternEditorScreen(start: PatternSpec?, startRecipe: Int, onBack: () -> Uni
                 ) { hsv.v = it.coerceAtLeast(0.04f); put(hsv.color) }
                 }
             }
+            Label(stringResource(R.string.wp_pattern_fill))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cs.bgSecondary).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(PatternFx.FLAT to R.string.wp_fx_flat, PatternFx.GLOW to R.string.wp_fx_glow, PatternFx.CUT to R.string.wp_fx_cut).forEach { (f, label) ->
+                    Box(
+                        Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(10.dp))
+                            .background(if (fx == f) cs.bgTertiary else Color.Transparent).clickable { fx = f },
+                        contentAlignment = Alignment.Center,
+                    ) { Text(stringResource(label), color = if (fx == f) cs.accent else cs.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold) }
+                }
+            }
             val bar = Brush.horizontalGradient(listOf(cs.bgTertiary, cs.accent))
+            if (!rain) androidx.compose.runtime.key(recipe, start) {
+                Label(stringResource(R.string.wp_pattern_density))
+                val shown = if (fill < 0f) remember(base) { base.fillEstimate() } else fill
+                SliderBar(brush = bar, fraction = ((shown - FILL_MIN) / (FILL_MAX - FILL_MIN)).coerceIn(0f, 1f)) {
+                    // Whole steps, so a drag does not lay the tile out again on every pixel.
+                    fill = FILL_MIN + (it * 20f).roundToInt() / 20f * (FILL_MAX - FILL_MIN)
+                }
+            }
             Label(stringResource(R.string.wp_pattern_blur))
             SliderBar(brush = bar, fraction = blur / 14f) { blur = (it * 14f * 2).toInt() / 2f }
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S)
@@ -265,6 +295,9 @@ fun PatternEditorScreen(start: PatternSpec?, startRecipe: Int, onBack: () -> Uni
         }
     }
 }
+
+private const val FILL_MIN = 0.1f
+private const val FILL_MAX = 0.38f
 
 @Composable
 private fun Label(text: String) {

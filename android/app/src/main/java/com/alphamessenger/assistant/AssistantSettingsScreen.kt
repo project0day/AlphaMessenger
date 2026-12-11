@@ -2,6 +2,10 @@ package com.alphamessenger.assistant
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -166,12 +170,14 @@ private fun hostOf(endpoint: String): String =
 
 /** One profile: the service, the model, how it may reach it and what it may do. */
 @Composable
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 fun AssistantProfileScreen(
     profileId: String?,
     repository: AlphaCoreRepository,
     newCouncil: Boolean = false,
     onBack: () -> Unit,
     onOpenChat: (chatId: String) -> Unit,
+    onJournal: () -> Unit,
 ) {
     val ctx = LocalContext.current
     AssistantStore.init(ctx)
@@ -195,12 +201,14 @@ fun AssistantProfileScreen(
     var eachOwn by rememberSaveable { mutableStateOf(existing?.eachOwn ?: false) }
     var memoryOn by rememberSaveable { mutableStateOf(existing?.memory ?: false) }
     var thinking by rememberSaveable { mutableStateOf(existing?.thinking ?: AssistantThinking.AUTO) }
+    var contextK by rememberSaveable { mutableStateOf(existing?.context ?: AssistantProfile.CONTEXT_AUTO) }
     val memory by AssistantStore.memory.collectAsState()
     var clearingMemory by remember { mutableStateOf(false) }
     val allProfiles by AssistantStore.profiles.collectAsState()
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
     var probe by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var probing by remember { mutableStateOf(false) }
+    var probeMs by remember { mutableStateOf<Long?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     val errText = errorTexts()
 
@@ -209,25 +217,82 @@ fun AssistantProfileScreen(
         imageModel = imageModel.trim(), ttsModel = ttsModel.trim(), ttsVoice = ttsVoice.trim().ifBlank { "alloy" }, videoModel = videoModel.trim(),
         members = if (council) members else emptyList(), eachOwn = eachOwn, memory = memoryOn,
         thinking = if (council) AssistantThinking.AUTO else thinking,
+        context = contextK,
     )
 
-    OptionScreen(
-        title = stringResource(if (council) R.string.assistant_council else if (existing == null) R.string.assistant_new else R.string.assistant_profile),
-        onBack = onBack,
-    ) {
-        if (council) {
-            OptionNote(stringResource(R.string.assistant_council_intro))
-            OptionGroup {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Field(name, { name = it }, stringResource(R.string.assistant_name), stringResource(R.string.assistant_council))
-                }
+    var sheet by remember { mutableStateOf<ProfileSheet?>(null) }
+    val fill = AssistantStore.contextFill.collectAsState().value[AssistantProfile.CHAT_PREFIX + id]
+    fun saveProfile(): AssistantProfile {
+        val p = current().let { if (it.name.isBlank()) it.copy(name = ctx.getString(if (council) R.string.assistant_council else R.string.assistant_title)) else it }
+        AssistantStore.save(p, key.trim())
+        return p
+    }
+    fun runProbe() {
+        if (probing) return
+        probing = true
+        probe = null
+        scope.launch {
+            val t0 = System.currentTimeMillis()
+            probe = try {
+                val list = AssistantClient.models(current(), key.trim())
+                models = list
+                if (model.isBlank() && list.isNotEmpty()) model = list.first()
+                probeMs = System.currentTimeMillis() - t0
+                true to ctx.getString(R.string.assistant_probe_ok, list.size, (System.currentTimeMillis() - t0) / 100 / 10.0)
+            } catch (e: AssistantFailure) {
+                false to (errText[e.error.kind] ?: e.error.kind.name) + (e.error.code.takeIf { it > 0 }?.let { " ($it)" } ?: "")
+            } catch (e: Exception) {
+                false to (e.message ?: e.javaClass.simpleName)
             }
+            probing = false
+        }
+    }
+    // The model list is what the open service block is built on, so it is fetched as the page opens.
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (!council && key.isNotBlank() && endpoint.trim().length > "https://".length) runProbe()
+    }
+    val canOpen = !council || members.size >= 2
+    fun saveAndOpen() {
+        if (!canOpen) {
+            android.widget.Toast.makeText(ctx, ctx.getString(R.string.assistant_council_need), android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val p = saveProfile()
+        scope.launch {
+            runCatching { repository.ensureAssistantChat(p.id, p.name) }
+            onOpenChat(p.chatId)
+        }
+    }
+
+    OptionScreen(
+        title = "",
+        onBack = onBack,
+        actions = {
+            Text(
+                stringResource(R.string.common_done), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(end = 10.dp).clip(RoundedCornerShape(18.dp)).background(cs.accent)
+                    .clickable { saveProfile(); onBack() }.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        },
+    ) {
+        ProfileHero(
+            name = name.ifBlank { stringResource(if (council) R.string.assistant_council else R.string.assistant_new) },
+            model = if (council) members.mapNotNull { m -> allProfiles.firstOrNull { it.id == m }?.name }.joinToString(", ") else model,
+            probe = probe, probing = probing,
+            onRename = { sheet = ProfileSheet.NAME },
+        )
+        Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QuickAction(AlphaIcons.Outlined.Chat, stringResource(R.string.assistant_open_chat), Modifier.weight(1f)) { saveAndOpen() }
+            if (!council) QuickAction(AlphaIcons.Outlined.Refresh, stringResource(R.string.assistant_check_short), Modifier.weight(1f)) { runProbe() }
+            QuickAction(AlphaIcons.Outlined.History, stringResource(R.string.assistant_journal), Modifier.weight(1f), onJournal)
+        }
+
+        if (council) {
             OptionSection(stringResource(R.string.assistant_council_members))
             OptionGroup {
                 allProfiles.filter { !it.isCouncil }.forEachIndexed { i, p ->
                     if (i > 0) OptionDivider()
-                    val on = p.id in members
-                    OptionSwitchRow(p.name, p.model, on, { members = if (it) (members + p.id).take(3) else members - p.id })
+                    OptionSwitchRow(p.name, p.model, p.id in members, { members = if (it) (members + p.id).take(3) else members - p.id })
                 }
             }
             OptionNote(stringResource(R.string.assistant_council_members_hint))
@@ -237,198 +302,168 @@ fun AssistantProfileScreen(
                 OptionDivider()
                 com.alphamessenger.ui.components.OptionChoiceRow(stringResource(R.string.assistant_council_each), stringResource(R.string.assistant_council_each_hint), eachOwn) { eachOwn = true }
             }
-        }
-        if (!council) {
-        OptionSection(stringResource(R.string.assistant_service))
-        OptionGroup {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Field(name, { name = it }, stringResource(R.string.assistant_name), stringResource(R.string.assistant_name_hint))
-                Field(endpoint, { endpoint = it; probe = null }, stringResource(R.string.assistant_endpoint), "https://api.example.com/v1", KeyboardType.Uri)
-                Field(key, { key = it; probe = null }, stringResource(R.string.assistant_key), "sk-…", KeyboardType.Password, secret = true)
-                Field(model, { model = it }, stringResource(R.string.assistant_model), "gpt-4o-mini")
-                if (models.isNotEmpty()) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        models.take(40).forEach { m ->
-                            val on = m == model
-                            Text(
-                                m, fontSize = 12.5.sp,
-                                color = if (on) Color.White else cs.textPrimary,
-                                modifier = Modifier.clip(RoundedCornerShape(14.dp))
-                                    .background(if (on) cs.accent else cs.bgTertiary)
-                                    .clickable { model = m }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(if (probing) R.string.assistant_probing else R.string.assistant_probe),
-                        color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(cs.accent)
-                            .clickable(enabled = !probing) {
-                                probing = true
-                                probe = null
-                                scope.launch {
-                                    val t0 = System.currentTimeMillis()
-                                    val p = current()
-                                    probe = try {
-                                        val list = AssistantClient.models(p, key.trim())
-                                        models = list
-                                        if (model.isBlank() && list.isNotEmpty()) model = list.first()
-                                        true to ctx.getString(R.string.assistant_probe_ok, list.size, (System.currentTimeMillis() - t0) / 100 / 10.0)
-                                    } catch (e: AssistantFailure) {
-                                        false to (errText[e.error.kind] ?: e.error.kind.name) + (e.error.code.takeIf { it > 0 }?.let { " ($it)" } ?: "")
-                                    } catch (e: Exception) {
-                                        false to (e.message ?: e.javaClass.simpleName)
-                                    }
-                                    probing = false
-                                }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    probe?.let { (ok, text) ->
-                        Text(text, color = if (ok) Color(0xFF34C759) else cs.danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-
-        if (!council) {
-            OptionSection(stringResource(R.string.assistant_check_section))
-            OptionGroup { ModelCheck(profile = { current() }, key = { key.trim() }) }
+        } else {
+            AssistantServiceBlock(
+                endpoint = endpoint, onEndpoint = { endpoint = it; probe = null },
+                key = key, onKey = { key = it; probe = null },
+                model = model, onModel = { model = it },
+                models = models, probe = probe, probeMs = probeMs, probing = probing,
+                onProbe = { runProbe() }, profile = { current() },
+                onFullCheck = { sheet = ProfileSheet.CHECK },
+            )
         }
 
         OptionSection(stringResource(R.string.assistant_behaviour))
         OptionGroup {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Field(system, { system = it }, stringResource(R.string.assistant_instruction), stringResource(R.string.assistant_instruction_hint), singleLine = false)
-                Field(stt, { stt = it }, stringResource(R.string.assistant_stt), "whisper-1")
-            }
-        }
-
-        if (!council) {
-            OptionSection(stringResource(R.string.assistant_thinking))
-            OptionGroup {
-                listOf(
-                    Triple(AssistantThinking.AUTO, R.string.assistant_think_auto, R.string.assistant_think_auto_hint),
-                    Triple(AssistantThinking.OFF, R.string.assistant_think_off, R.string.assistant_think_off_hint),
-                    Triple(AssistantThinking.LOW, R.string.assistant_think_low, null),
-                    Triple(AssistantThinking.MEDIUM, R.string.assistant_think_medium, null),
-                    Triple(AssistantThinking.HIGH, R.string.assistant_think_high, R.string.assistant_think_high_hint),
-                ).forEachIndexed { i, (level, title, hint) ->
-                    if (i > 0) OptionDivider()
-                    com.alphamessenger.ui.components.OptionChoiceRow(stringResource(title), hint?.let { stringResource(it) }, thinking == level) { thinking = level }
+            TileRow(AlphaIcons.Outlined.Description, TILE_GREEN, stringResource(R.string.assistant_instruction),
+                system.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: stringResource(R.string.assistant_instruction_hint)) { sheet = ProfileSheet.INSTRUCTION }
+            if (!council) {
+                TileDivider()
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Tile(AlphaIcons.Outlined.AutoAwesome, TILE_PINK)
+                        Spacer(Modifier.width(14.dp))
+                        Text(stringResource(R.string.assistant_thinking), color = cs.textPrimary, fontSize = 16.sp)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val levels = AssistantThinking.entries
+                    Segments(levels.map { stringResource(thinkingShort(it)) }, levels.indexOf(thinking), cs) { thinking = levels[it] }
                 }
             }
-            OptionNote(stringResource(R.string.assistant_thinking_note))
+            TileDivider()
+            ContextBlock(contextK, fill) { contextK = it }
         }
+        OptionNote(stringResource(R.string.assistant_context_note))
 
-        OptionSection(stringResource(R.string.assistant_skills))
-        OptionGroup {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Field(imageModel, { imageModel = it }, stringResource(R.string.assistant_image_model), "gpt-image-1")
-                Field(ttsModel, { ttsModel = it }, stringResource(R.string.assistant_tts_model), "tts-1")
-                if (ttsModel.isNotBlank()) Field(ttsVoice, { ttsVoice = it }, stringResource(R.string.assistant_tts_voice), "alloy")
-                Field(videoModel, { videoModel = it }, stringResource(R.string.assistant_video_model), stringResource(R.string.assistant_video_later))
+        if (!council) {
+            OptionSection(stringResource(R.string.assistant_skills))
+            OptionGroup {
+                val off = stringResource(R.string.assistant_skill_off)
+                TileRow(AlphaIcons.Outlined.Image, TILE_ROSE, stringResource(R.string.assistant_image_model), imageModel.ifBlank { off }) { sheet = ProfileSheet.IMAGE }
+                TileDivider()
+                TileRow(AlphaIcons.Outlined.VolumeUp, TILE_TEAL, stringResource(R.string.assistant_tts_model),
+                    if (ttsModel.isBlank()) off else "$ttsModel · ${ttsVoice.ifBlank { "alloy" }}") { sheet = ProfileSheet.SPEECH }
+                TileDivider()
+                TileRow(AlphaIcons.Outlined.Mic, TILE_INDIGO, stringResource(R.string.assistant_stt), stt.ifBlank { off }) { sheet = ProfileSheet.STT }
+                TileDivider()
+                TileRow(AlphaIcons.Outlined.Videocam, TILE_GRAY, stringResource(R.string.assistant_video_model),
+                    videoModel.ifBlank { stringResource(R.string.assistant_video_later) }) { sheet = ProfileSheet.VIDEO }
+            }
+            OptionNote(stringResource(R.string.assistant_skills_note))
+
+            OptionSection(stringResource(R.string.assistant_perms))
+            OptionGroup {
+                @Composable
+                fun perm(p: AssistantPerm, icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color, title: Int, hint: Int) {
+                    TileSwitchRow(icon, color, stringResource(title), stringResource(hint), p in perms) { perms = if (it) perms + p else perms - p }
+                }
+                perm(AssistantPerm.WEB, AlphaIcons.Outlined.Search, TILE_BLUE, R.string.assistant_perm_web, R.string.assistant_perm_web_hint)
+                TileDivider()
+                perm(AssistantPerm.CONNECTION, AlphaIcons.Filled.Speed, TILE_GREEN, R.string.assistant_perm_connection, R.string.assistant_perm_connection_hint)
+                TileDivider()
+                perm(AssistantPerm.THEMES, AlphaIcons.Outlined.Palette, TILE_PINK, R.string.assistant_perm_themes, R.string.assistant_perm_themes_hint)
+                TileDivider()
+                perm(AssistantPerm.SHARE, AlphaIcons.AutoMirrored.Filled.Forward, TILE_AMBER, R.string.assistant_perm_share, R.string.assistant_perm_share_hint)
+                TileDivider()
+                TileRow(AlphaIcons.Outlined.Lock, TILE_GRAY, stringResource(R.string.assistant_perm_chats), stringResource(R.string.assistant_perm_chats_hint), onClick = null)
             }
         }
-        OptionNote(stringResource(R.string.assistant_skills_note))
-
-        OptionSection(stringResource(R.string.assistant_perms))
-        OptionGroup {
-            OptionSwitchRow(
-                stringResource(R.string.assistant_perm_share), stringResource(R.string.assistant_perm_share_hint),
-                AssistantPerm.SHARE in perms, { perms = if (it) perms + AssistantPerm.SHARE else perms - AssistantPerm.SHARE },
-            )
-            OptionDivider()
-            OptionSwitchRow(
-                stringResource(R.string.assistant_perm_connection), stringResource(R.string.assistant_perm_connection_hint),
-                AssistantPerm.CONNECTION in perms, { perms = if (it) perms + AssistantPerm.CONNECTION else perms - AssistantPerm.CONNECTION },
-            )
-            OptionDivider()
-            OptionSwitchRow(
-                stringResource(R.string.assistant_perm_web), stringResource(R.string.assistant_perm_web_hint),
-                AssistantPerm.WEB in perms, { perms = if (it) perms + AssistantPerm.WEB else perms - AssistantPerm.WEB },
-            )
-            OptionDivider()
-            OptionSwitchRow(
-                stringResource(R.string.assistant_perm_themes), stringResource(R.string.assistant_perm_themes_hint),
-                AssistantPerm.THEMES in perms, { perms = if (it) perms + AssistantPerm.THEMES else perms - AssistantPerm.THEMES },
-            )
-            OptionDivider()
-            OptionRow(
-                title = stringResource(R.string.assistant_perm_chats),
-                subtitle = stringResource(R.string.assistant_perm_chats_hint),
-                chevron = false,
-                trailing = { Text("🔒", fontSize = 16.sp) },
-            )
-        }
-        OptionNote(stringResource(R.string.assistant_privacy_note))
-        } // not a council
 
         OptionSection(stringResource(R.string.assistant_memory))
         OptionGroup {
-            OptionSwitchRow(stringResource(R.string.assistant_memory_on), stringResource(R.string.assistant_memory_hint), memoryOn, { memoryOn = it })
+            TileSwitchRow(AlphaIcons.Outlined.Hub, TILE_INDIGO, stringResource(R.string.assistant_memory_on), stringResource(R.string.assistant_memory_hint), memoryOn) { memoryOn = it }
             val facts = memory[id].orEmpty()
             facts.asReversed().forEach { f ->
-                OptionDivider()
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(f.text, color = AlphaTheme.colorScheme.textPrimary, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
-                    Text(
-                        "✕", color = AlphaTheme.colorScheme.textMuted, fontSize = 15.sp,
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { AssistantStore.forgetAt(id, f.at) }.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                TileDivider()
+                Row(Modifier.fillMaxWidth().padding(start = 66.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(f.text, color = cs.textPrimary, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.IconButton(onClick = { AssistantStore.forgetAt(id, f.at) }) {
+                        androidx.compose.material3.Icon(AlphaIcons.Outlined.Close, stringResource(R.string.common_delete), tint = cs.textMuted, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
             if (facts.isNotEmpty()) {
-                OptionDivider()
+                TileDivider()
                 Text(
-                    stringResource(R.string.assistant_memory_clear), color = AlphaTheme.colorScheme.danger, fontSize = 15.sp,
-                    modifier = Modifier.fillMaxWidth().clickable { clearingMemory = true }.padding(horizontal = 16.dp, vertical = 13.dp),
+                    stringResource(R.string.assistant_memory_clear), color = cs.danger, fontSize = 15.sp,
+                    modifier = Modifier.fillMaxWidth().clickable { clearingMemory = true }.padding(start = 66.dp, end = 16.dp, top = 13.dp, bottom = 13.dp),
                 )
             }
         }
         OptionNote(stringResource(if (memory[id].isNullOrEmpty()) R.string.assistant_memory_empty else R.string.assistant_memory_note))
         if (clearingMemory) AlertDialog(
             onDismissRequest = { clearingMemory = false },
-            containerColor = AlphaTheme.colorScheme.bgSecondary,
-            title = { Text(stringResource(R.string.assistant_memory_clear_q), color = AlphaTheme.colorScheme.textPrimary) },
+            containerColor = cs.bgSecondary,
+            title = { Text(stringResource(R.string.assistant_memory_clear_q), color = cs.textPrimary) },
             confirmButton = {
                 TextButton(onClick = {
                     AssistantStore.clearMemory(id)
                     AssistantStore.log(name, JournalEntry.Kind.ACT, "memory_cleared", "")
                     clearingMemory = false
-                }) { Text(stringResource(R.string.assistant_memory_clear), color = AlphaTheme.colorScheme.danger) }
+                }) { Text(stringResource(R.string.assistant_memory_clear), color = cs.danger) }
             },
-            dismissButton = { TextButton(onClick = { clearingMemory = false }) { Text(stringResource(R.string.common_cancel), color = AlphaTheme.colorScheme.textMuted) } },
+            dismissButton = { TextButton(onClick = { clearingMemory = false }) { Text(stringResource(R.string.common_cancel), color = cs.textMuted) } },
         )
 
-        Spacer(Modifier.height(8.dp))
-        OptionGroup {
-            OptionRow(
-                title = stringResource(R.string.assistant_save_open),
-                icon = AlphaIcons.Outlined.Chat,
-                onClick = {
-                    if (council && members.size < 2) {
-                        android.widget.Toast.makeText(ctx, ctx.getString(R.string.assistant_council_need), android.widget.Toast.LENGTH_SHORT).show()
-                        return@OptionRow
-                    }
-                    val p = current().let { if (it.name.isBlank()) it.copy(name = ctx.getString(if (council) R.string.assistant_council else R.string.assistant_title)) else it }
-                    AssistantStore.save(p, key.trim())
-                    scope.launch {
-                        runCatching { repository.ensureAssistantChat(p.id, p.name) }
-                        onOpenChat(p.chatId)
-                    }
-                },
-            )
-            if (existing != null) {
-                OptionDivider()
-                OptionRow(title = stringResource(R.string.assistant_delete), icon = AlphaIcons.Outlined.Delete, danger = true, onClick = { confirmDelete = true })
+        if (existing != null) {
+            Spacer(Modifier.height(22.dp))
+            OptionGroup {
+                Text(
+                    stringResource(R.string.assistant_delete), color = cs.danger, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().clickable { confirmDelete = true }.padding(vertical = 15.dp),
+                )
             }
         }
+        OptionNote(stringResource(R.string.assistant_privacy_note))
         Spacer(Modifier.height(24.dp))
+    }
+
+    sheet?.let { which ->
+        com.alphamessenger.ui.components.AlphaSheet(onDismissRequest = { sheet = null }) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(top = 18.dp, bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                when (which) {
+                    ProfileSheet.NAME -> {
+                        SheetTitle(stringResource(R.string.assistant_name))
+                        Field(name, { name = it }, stringResource(R.string.assistant_name), stringResource(if (council) R.string.assistant_council else R.string.assistant_name_hint))
+                    }
+                    ProfileSheet.CHECK -> {
+                        SheetTitle(stringResource(R.string.assistant_check_section))
+                        ModelCheck(profile = { current() }, key = { key.trim() })
+                    }
+                    ProfileSheet.INSTRUCTION -> {
+                        SheetTitle(stringResource(R.string.assistant_instruction))
+                        Field(system, { system = it }, stringResource(R.string.assistant_instruction), stringResource(R.string.assistant_instruction_hint), singleLine = false)
+                    }
+                    ProfileSheet.IMAGE -> {
+                        SheetTitle(stringResource(R.string.assistant_image_model))
+                        Field(imageModel, { imageModel = it }, stringResource(R.string.assistant_image_model), "gpt-image-1")
+                    }
+                    ProfileSheet.SPEECH -> {
+                        SheetTitle(stringResource(R.string.assistant_tts_model))
+                        Field(ttsModel, { ttsModel = it }, stringResource(R.string.assistant_tts_model), "tts-1")
+                        Field(ttsVoice, { ttsVoice = it }, stringResource(R.string.assistant_tts_voice), "alloy")
+                    }
+                    ProfileSheet.STT -> {
+                        SheetTitle(stringResource(R.string.assistant_stt))
+                        Field(stt, { stt = it }, stringResource(R.string.assistant_stt), "whisper-1")
+                    }
+                    ProfileSheet.VIDEO -> {
+                        SheetTitle(stringResource(R.string.assistant_video_model))
+                        Field(videoModel, { videoModel = it }, stringResource(R.string.assistant_video_model), stringResource(R.string.assistant_video_later))
+                    }
+                }
+                Text(
+                    stringResource(R.string.common_done), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.padding(top = 6.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cs.accent)
+                        .clickable { sheet = null }.padding(vertical = 13.dp),
+                )
+            }
+        }
     }
 
     if (confirmDelete && existing != null) {
@@ -451,6 +486,213 @@ fun AssistantProfileScreen(
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.common_cancel), color = cs.textMuted) } },
         )
     }
+}
+
+
+/** What a row of the profile opens. */
+private enum class ProfileSheet { NAME, CHECK, INSTRUCTION, IMAGE, SPEECH, STT, VIDEO }
+
+private val TILE_BLUE = Color(0xFF3B6CF0)
+private val TILE_AMBER = Color(0xFFE0A530)
+private val TILE_TEAL = Color(0xFF1FA7B5)
+private val TILE_GREEN = Color(0xFF2FA572)
+private val TILE_PINK = Color(0xFFC2569B)
+private val TILE_ROSE = Color(0xFFD9488B)
+private val TILE_INDIGO = Color(0xFF6C63D9)
+private val TILE_ORANGE = Color(0xFFE0663A)
+private val TILE_GRAY = Color(0xFF5E5A7A)
+
+/** The profile's face: avatar, name, model and whether the service answers. */
+@Composable
+private fun ProfileHero(name: String, model: String, probe: Pair<Boolean, String>?, probing: Boolean, onRename: () -> Unit) {
+    val cs = AlphaTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        AssistantAvatar(88.dp)
+        Row(
+            Modifier.padding(top = 14.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onRename).padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(name, color = cs.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Spacer(Modifier.width(6.dp))
+            androidx.compose.material3.Icon(AlphaIcons.Outlined.Edit, stringResource(R.string.assistant_name), tint = cs.textMuted, modifier = Modifier.size(18.dp))
+        }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (model.isNotBlank()) Text(
+                model, color = cs.textSecondary, fontSize = 13.sp, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).clip(RoundedCornerShape(12.dp)).background(cs.bgSecondary).padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+            when {
+                probing -> Text(stringResource(R.string.assistant_probing), color = cs.textMuted, fontSize = 13.sp)
+                probe != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(if (probe.first) Color(0xFF34C759) else cs.danger))
+                    Spacer(Modifier.width(5.dp))
+                    Text(probe.second, color = if (probe.first) cs.textMuted else cs.danger, fontSize = 13.sp, maxLines = 2)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    val cs = AlphaTheme.colorScheme
+    Column(
+        modifier.clip(RoundedCornerShape(16.dp)).background(cs.bgSecondary).clickable(onClick = onClick).padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        androidx.compose.material3.Icon(icon, null, tint = cs.accent, modifier = Modifier.size(21.dp))
+        Text(label, color = cs.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun Tile(icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color) {
+    androidx.compose.foundation.layout.Box(
+        Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(color),
+        contentAlignment = Alignment.Center,
+    ) { androidx.compose.material3.Icon(icon, null, tint = Color.White, modifier = Modifier.size(19.dp)) }
+}
+
+@Composable
+private fun TileDivider() {
+    androidx.compose.material3.HorizontalDivider(Modifier.padding(start = 64.dp), thickness = 0.5.dp, color = AlphaTheme.colorScheme.alphaBorder)
+}
+
+/** A settings row with a solid coloured icon, as the system settings draw them. */
+@Composable
+private fun TileRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    color: Color,
+    title: String,
+    subtitle: String?,
+    value: String? = null,
+    onClick: (() -> Unit)?,
+) {
+    val cs = AlphaTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Tile(icon, color)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = cs.textPrimary, fontSize = 16.sp)
+            if (!subtitle.isNullOrBlank()) Text(subtitle, color = cs.textMuted, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        if (value != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(value, color = cs.textMuted, fontSize = 14.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 170.dp))
+        }
+        if (onClick != null) androidx.compose.material3.Icon(
+            AlphaIcons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = cs.textMuted, modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun TileSwitchRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    color: Color,
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    val cs = AlphaTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .toggleable(value = checked, onValueChange = onChange, role = androidx.compose.ui.semantics.Role.Switch)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Tile(icon, if (checked) color else TILE_GRAY)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = cs.textPrimary, fontSize = 16.sp)
+            if (!subtitle.isNullOrBlank()) Text(subtitle, color = cs.textMuted, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        androidx.compose.material3.Switch(
+            checked = checked, onCheckedChange = null,
+            colors = androidx.compose.material3.SwitchDefaults.colors(
+                checkedTrackColor = cs.accent, checkedThumbColor = Color.White,
+                uncheckedTrackColor = cs.bgTertiary, uncheckedThumbColor = cs.textMuted, uncheckedBorderColor = cs.alphaBorder,
+            ),
+        )
+    }
+}
+
+/** The model's context: a ring of how full it is now, and its size picked from chips. */
+@Composable
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+private fun ContextBlock(selected: Int, fill: Float?, onPick: (Int) -> Unit) {
+    val cs = AlphaTheme.colorScheme
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val shown = if (selected == AssistantProfile.CONTEXT_FULL) null else fill
+            val ring = if ((shown ?: 0f) >= 0.85f) cs.danger else TILE_ORANGE
+            val track = cs.alphaBorder
+            androidx.compose.foundation.Canvas(Modifier.size(34.dp)) {
+                val w = 4.5.dp.toPx()
+                val inset = w / 2
+                val arcSize = androidx.compose.ui.geometry.Size(size.width - w, size.height - w)
+                val topLeft = androidx.compose.ui.geometry.Offset(inset, inset)
+                drawArc(track, 0f, 360f, false, topLeft, arcSize, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
+                if ((shown ?: 0f) > 0f) drawArc(ring, -90f, 360f * shown!!, false, topLeft, arcSize,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(w, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.assistant_context), color = cs.textPrimary, fontSize = 16.sp)
+                Text(
+                    when {
+                        selected == AssistantProfile.CONTEXT_FULL -> stringResource(R.string.assistant_context_full_hint)
+                        shown != null -> stringResource(R.string.assistant_context_status, (shown * 100).toInt())
+                        else -> stringResource(R.string.assistant_context_empty)
+                    },
+                    color = cs.textMuted, fontSize = 13.sp, lineHeight = 18.sp,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val choices = listOf(AssistantProfile.CONTEXT_AUTO) + AssistantProfile.CONTEXT_SIZES + AssistantProfile.CONTEXT_FULL
+            choices.forEach { k ->
+                val label = when (k) {
+                    AssistantProfile.CONTEXT_AUTO -> stringResource(R.string.assistant_context_auto, AssistantProfile.AUTO_CONTEXT_K)
+                    AssistantProfile.CONTEXT_FULL -> stringResource(R.string.assistant_context_full)
+                    else -> if (k >= 1000) "${k / 1000}M" else "${k}K"
+                }
+                Chip(label, selected == k) { onPick(k) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
+    val cs = AlphaTheme.colorScheme
+    Text(
+        label, fontSize = 13.5.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (on) Color.White else cs.textSecondary,
+        modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(if (on) cs.accent else cs.bgTertiary)
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+private fun SheetTitle(text: String) {
+    Text(text, color = AlphaTheme.colorScheme.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp))
 }
 
 @Composable

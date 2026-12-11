@@ -354,6 +354,7 @@ class AssistantEngine @Inject constructor(
                     }
                 }
                 _stored.tryEmit(chatId)
+                scope.launch { runCatching { refreshFill(chatId) } }
             }
         }
     }
@@ -363,47 +364,81 @@ class AssistantEngine @Inject constructor(
         if (p.endpoint.isBlank() || p.model.isBlank()) throw AssistantFailure(AssistantError(AssistantError.Kind.NOT_SET_UP))
         val key = AssistantStore.apiKey(p.id)
         val slot = board.open("")
-        val (sent, summary) = compact(chatId, p, key, msgs) {
+        val (sent, summary) = compact(chatId, p, p, key, msgs) {
             board.update(slot, force = true) { it.copy(phase = Phase.THINKING, thinking = ctx.getString(com.alphamessenger.R.string.assistant_compacting)) }
         }
         val said = speak(chatId, p, key, buildTurns(p, key, sent, summary = summary), board, slot, tools = true, partial = partial, label = "")
         store(chatId, said, "", board, slot)
     }
 
-    /**
-     * The conversation as the model is sent it: the newest messages whole, everything
-     * before them as one running summary. The summary is brought up to date a batch of
-     * messages at a time, so most answers make no extra request; if it cannot be made,
-     * the newest messages go alone, as they always did.
-     */
-    private suspend fun compact(
-        chatId: String, p: AssistantProfile, key: String, msgs: List<MessageInfo>, onWork: () -> Unit,
-    ): Pair<List<MessageInfo>, String?> {
-        val keepFrom = msgs.size - KEEP_WHOLE
+    /** Where a chat's history stands against its context: what is sent whole, the summary before it, how full it is. */
+    private class Span(val start: Int, val summary: AssistantStore.Summary?, val used: Int, val limit: Int?)
+
+    private fun span(chatId: String, owner: AssistantProfile, msgs: List<MessageInfo>): Span {
         // A chat can hold several conversations: the summary that belongs here covers one of these messages.
         val known = AssistantStore.summaries(chatId)
             .mapNotNull { s -> msgs.indexOfFirst { it.id == s.lastId }.takeIf { it >= 0 }?.let { it to s } }
             .maxByOrNull { it.first }
-        val covered = known?.first ?: -1
-        if (known == null && msgs.size <= KEEP_WHOLE + SUMMARY_BATCH) return msgs to null
-        if (keepFrom - (covered + 1) < SUMMARY_BATCH) return msgs.drop(covered + 1) to known?.second?.text
+        val window = owner.contextTokens ?: return Span(0, null, 0, null)
+        val start = (known?.first ?: -1) + 1
+        val used = SYSTEM_TOKENS + (known?.second?.text?.length ?: 0) / CHARS_PER_TOKEN +
+            (start until msgs.size).sumOf { tokensOf(msgs[it]) }
+        return Span(start, known?.second, used, (window * SUMMARIZE_AT).toInt())
+    }
+
+    /** A rough token count: the services do not say before a request, and erring high only summarizes early. */
+    private fun tokensOf(m: MessageInfo): Int {
+        val body = m.content.orEmpty()
+        val text = if (m.senderId == ASSISTANT) AssistantMarks.answerOf(body) else body
+        return text.length / CHARS_PER_TOKEN + TURN_TOKENS + if (mediaOf(m) != null) MEDIA_TOKENS else 0
+    }
+
+    /** Publishes how full the chat's context is, for the ring under the newest answer. */
+    suspend fun refreshFill(chatId: String) {
+        val owner = AssistantStore.profileOfChat(chatId) ?: return
+        val s = span(chatId, owner, history(chatId))
+        AssistantStore.setContextFill(owner.chatId, s.limit?.let { (s.used.toFloat() / it).coerceIn(0f, 1f) })
+    }
+
+    /**
+     * The conversation as the model is sent it. Everything goes whole until it fills
+     * [SUMMARIZE_AT] of the model's context ([owner]'s setting); then all but the newest
+     * [KEEP_SHARE] of it becomes one running summary, so the next one is far away.
+     * If the summary cannot be made, only the newest messages go.
+     */
+    private suspend fun compact(
+        chatId: String, owner: AssistantProfile, p: AssistantProfile, key: String, msgs: List<MessageInfo>, onWork: () -> Unit,
+    ): Pair<List<MessageInfo>, String?> {
+        val s = span(chatId, owner, msgs)
+        val limit = s.limit ?: return msgs to null
+        if (s.used <= limit) return msgs.drop(s.start) to s.summary?.text
+        var keepFrom = msgs.size
+        var kept = 0
+        val keepBudget = (owner.contextTokens!! * KEEP_SHARE).toInt()
+        while (keepFrom > s.start) {
+            val t = tokensOf(msgs[keepFrom - 1])
+            if (msgs.size - keepFrom >= KEEP_MIN && kept + t > keepBudget) break
+            kept += t
+            keepFrom--
+        }
+        if (keepFrom <= s.start) return msgs.drop(s.start) to s.summary?.text
         onWork()
-        val fresh = summarize(p, key, known?.second?.text, msgs.subList(covered + 1, keepFrom))
-        if (fresh == null) return msgs.drop(covered + 1).takeLast(KEEP_WHOLE + SUMMARY_BATCH) to known?.second?.text
-        AssistantStore.putSummary(chatId, AssistantStore.Summary(msgs[keepFrom - 1].id, fresh), known?.second?.lastId)
-        AssistantStore.log(p.name, JournalEntry.Kind.ACT, "summary", "${keepFrom - covered - 1}")
+        val fresh = summarize(p, key, s.summary?.text, msgs.subList(s.start, keepFrom), limit * CHARS_PER_TOKEN)
+            ?: return msgs.drop(keepFrom) to s.summary?.text
+        AssistantStore.putSummary(chatId, AssistantStore.Summary(msgs[keepFrom - 1].id, fresh), s.summary?.lastId)
+        AssistantStore.log(p.name, JournalEntry.Kind.ACT, "summary", "${keepFrom - s.start}")
         return msgs.drop(keepFrom) to fresh
     }
 
     /** [previous] and the [part] after it, told again as one short summary; null when the service fails. */
-    private suspend fun summarize(p: AssistantProfile, key: String, previous: String?, part: List<MessageInfo>): String? {
+    private suspend fun summarize(p: AssistantProfile, key: String, previous: String?, part: List<MessageInfo>, maxChars: Int): String? {
         val transcript = part.mapNotNull { m ->
             val body = m.content.orEmpty()
             if (m.senderId == ASSISTANT && AssistantMarks.errorOf(body) != null) return@mapNotNull null
             val text = (if (m.senderId == ASSISTANT) AssistantMarks.answerOf(body) else body).trim()
                 .ifBlank { mediaOf(m)?.let { "[" + mediaWord(it) + "]" }.orEmpty() }
             text.takeIf { it.isNotBlank() }?.let { (if (m.senderId == ASSISTANT) "Assistant: " else "User: ") + it.take(SUMMARY_LINE) }
-        }.joinToString("\n").takeLast(SUMMARY_INPUT)
+        }.joinToString("\n").takeLast(maxChars)
         if (transcript.isBlank()) return previous
         val turns = listOf(
             ChatTurn("system", SUMMARIZE),
@@ -429,7 +464,7 @@ class AssistantEngine @Inject constructor(
         val members = c.members.mapNotNull { AssistantStore.profile(it) }.filter { it.endpoint.isNotBlank() && it.model.isNotBlank() }
         if (members.isEmpty()) throw AssistantFailure(AssistantError(AssistantError.Kind.NOT_SET_UP))
         // One view of the conversation for every member: summarized once, by the first.
-        val (sent, summary) = compact(chatId, members.first(), AssistantStore.apiKey(members.first().id), msgs) {}
+        val (sent, summary) = compact(chatId, c, members.first(), AssistantStore.apiKey(members.first().id), msgs) {}
         if (c.eachOwn) {
             kotlinx.coroutines.coroutineScope {
                 members.map { m ->
@@ -531,6 +566,9 @@ class AssistantEngine @Inject constructor(
         var specs = if (tools && (noToolsUntil[p.id] ?: 0L) < System.currentTimeMillis())
             AssistantTools.specs(p, memoryOwner != null, intent.tools).takeIf { it.length() > 0 } else null
         var force = intent.force?.takeIf { f -> (noForceUntil[p.id] ?: 0L) < System.currentTimeMillis() && specs?.let { hasTool(it, f) } == true }
+        // The second forced step (the look itself) only follows a forced first one.
+        var then = intent.then?.takeIf { f -> force != null && specs?.let { hasTool(it, f) } == true }
+        var thenDone = false
         var cap = ANSWER_TOKENS.takeIf { (noCapUntil[p.id] ?: 0L) < System.currentTimeMillis() }
         // What the answer costs, over all its tool rounds; asked for unless the service refused it.
         var count = (noUsageUntil[p.id] ?: 0L) < System.currentTimeMillis()
@@ -566,6 +604,11 @@ class AssistantEngine @Inject constructor(
         var failedFrom = -1
         while (true) {
             val before = answer.length
+            val forced = when {
+                round == 0 -> force
+                round == 1 && !thenDone -> then
+                else -> null
+            }
             val calls = try {
                 kotlinx.coroutines.coroutineScope {
                     val watch = launch {
@@ -575,7 +618,7 @@ class AssistantEngine @Inject constructor(
                         }
                     }
                     try {
-                        AssistantClient.chat(p, key, turns, specs, force = if (round == 0) force else null, maxTokens = cap,
+                        AssistantClient.chat(p, key, turns, specs, force = forced, maxTokens = cap,
                             onToolStart = { name -> run.step(toolLabel(name)) },
                             countUsage = count, onUsage = { usage += it }) { th, an ->
                             heardAt = System.currentTimeMillis()
@@ -617,9 +660,10 @@ class AssistantEngine @Inject constructor(
                     continue
                 }
                 // The service will not be told which tool to call: asked again without it, and not told for a while.
-                if (force != null && round == 0 && answer.isEmpty() && e.error.kind == AssistantError.Kind.BAD_REQUEST) {
+                if (forced != null && answer.length == before && e.error.kind == AssistantError.Kind.BAD_REQUEST) {
                     noForceUntil[p.id] = System.currentTimeMillis() + NO_TOOLS_MS
                     force = null
+                    then = null
                     AssistantStore.log(p.name, JournalEntry.Kind.ERR, "no_tool_choice", e.error.detail.take(80))
                     continue
                 }
@@ -643,6 +687,7 @@ class AssistantEngine @Inject constructor(
                 continue
             }
             if (calls.isEmpty() || ++round > MAX_TOOL_ROUNDS) break
+            if (calls.any { it.name == then }) thenDone = true
             val mark = turns.size
             turns += ChatTurn("assistant", answer.substring(before), toolCalls = calls)
             var failed = answer.length == before
@@ -764,6 +809,10 @@ class AssistantEngine @Inject constructor(
         }
         if (AssistantPerm.THEMES in p.perms) {
             append("\n\nTo give a theme, call propose_theme (with its pattern for the chat background); for a background alone, propose_pattern. ")
+            append("A theme is the whole look, so design it as one: colours of the background, panels, accent, both kinds of bubbles and the ticks; ")
+            append("a pattern whose figures you choose with find_icons (6-14 that belong together) with its layout, tilt, strength, line width, softness and fill (flat ink, a glowing gradient, or cut out of the ground); ")
+            append("and, when the idea calls for it, the bubbles' corners and tail, the message text size and the glass of the chat's bars. ")
+            append("Keep text readable: light text on dark backgrounds and the reverse; the pattern a quiet texture, not a poster. ")
             append("Never type alpha://theme/ links yourself: hand-made ones break. Each new request for a theme is a new propose_theme call. Theme and pattern names are always in English (they are shared across languages); talk to the user in their language as usual.")
         }
         if (AssistantPerm.CONNECTION in p.perms) {
@@ -985,7 +1034,7 @@ class AssistantEngine @Inject constructor(
         private val USAGE_PARAM = Regex("stream_options|include_usage", RegexOption.IGNORE_CASE)
         const val MAX_TOOL_ROUNDS = 5
         const val STALL_MS = 3000L
-        private val THEME_LINK_ANY = Regex(Regex.escape(com.alphamessenger.ui.theme.THEME_LINK_PREFIX) + "[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)?")
+        private val THEME_LINK_ANY = Regex(Regex.escape(com.alphamessenger.ui.theme.THEME_LINK_PREFIX) + "[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+){0,2}")
         const val MAX_TOOL_RESULT = 16_000
         const val REVIEW = "Other council members have answered before you. Check their drafts: correct mistakes, fill gaps, disagree where they are wrong. Then give your own best answer.\n\n"
         const val CHAIR = "You chair this council. Here are the members' answers. Write ONE final answer for the user, the most correct and complete. If the members disagreed on something that matters, say so briefly at the end.\n\n"
@@ -994,17 +1043,23 @@ class AssistantEngine @Inject constructor(
         const val SETTLE_MS = 700L
         const val FRESH_SECONDS = 120L
         const val PUSH_MS = 80L
-        /** Read for each answer; what is older than the newest [KEEP_WHOLE] goes as a summary. */
-        const val HISTORY = 200
-        const val KEEP_WHOLE = 24
-        /** How many messages wait before the summary is brought up to date. */
-        const val SUMMARY_BATCH = 16
+        /** Read for each answer; what the context cannot hold goes as a summary. */
+        const val HISTORY = 1000
+        /** The share of the context that, once filled, gets the older part summarized. */
+        const val SUMMARIZE_AT = 0.7
+        /** The share of the context the newest messages keep whole after a summary. */
+        const val KEEP_SHARE = 0.3
+        const val KEEP_MIN = 4
+        /** Low on purpose (Cyrillic takes more tokens per letter than English). */
+        const val CHARS_PER_TOKEN = 3
+        const val TURN_TOKENS = 8
+        const val MEDIA_TOKENS = 1000
+        /** Instructions, memory and tool descriptions sent with every request. */
+        const val SYSTEM_TOKENS = 4000
         const val SUMMARY_LINE = 2000
-        /** The most of the transcript one summary request reads (its newest end). */
-        const val SUMMARY_INPUT = 60_000
-        const val SUMMARY_TOKENS = 1024
+        const val SUMMARY_TOKENS = 1500
         const val SUMMARIZE = "You keep a running summary of a long conversation between a user and an assistant. " +
-            "Merge the earlier summary (if any) with the new messages into ONE summary of at most 250 words: the user's goals, " +
+            "Merge the earlier summary (if any) with the new messages into ONE summary of at most 400 words: the user's goals, " +
             "facts and preferences they gave, decisions made, open questions. Write it in the language of the conversation. " +
             "Plain text, no preamble, no headings."
         const val RECENT_WITH_MEDIA = 6

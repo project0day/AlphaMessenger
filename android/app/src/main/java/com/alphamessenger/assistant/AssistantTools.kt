@@ -87,44 +87,37 @@ object AssistantTools {
         if (AssistantPerm.THEMES in p.perms) {
             put(fn(
                 "propose_theme",
-                "Offer the user a colour theme for the app, with a chat background of drawn figures. They see a preview card " +
-                    "and decide; Apply puts both on. Each request for a theme is a new call. Only colours and a few words are needed: " +
-                    "the app draws the background itself from \"pattern\".",
+                "Offer the user a complete look for the app: every colour, a chat background of drawn figures, and optionally the shape of " +
+                    "bubbles, the message text size and the glass of the chat's panels. They see a live preview and decide; Apply puts it all on. " +
+                    "Each request for a theme is a new call. Colours are required; everything else has a sound default, so set only what the " +
+                    "design needs. For the figures, first call find_icons and pass the best 6-14 names in \"icons\".",
                 props(
-                    "name" to str("Short theme name in English (1-3 words, e.g. \"Coffee Night\"), whatever language the chat is in: themes are shared with people of every language."),
-                    "dark" to JSONObject().put("type", "boolean"),
-                    "accent" to str("Accent colour, #RRGGBB."),
-                    "outgoing" to str("Own message bubbles, #RRGGBB."),
-                    "background" to str("Chat background, #RRGGBB."),
-                    "outgoing2" to str("Second colour of own bubbles for a gradient, #RRGGBB (optional)."),
-                    "background2" to str("Second background colour, #RRGGBB (optional): makes the chat background a gradient."),
-                    "background3" to str("Third background colour, #RRGGBB (optional)."),
-                    "background4" to str("Fourth background colour, #RRGGBB (optional)."),
-                    "gradient" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("vertical", "diagonal", "horizontal", "mesh")))
-                        .put("description", "How the background colours blend: top to bottom, diagonal, left to right, or mesh (soft patches of each colour in the corners, best with 3-4 colours)."),
-                    "incoming" to str("Other people's bubbles, #RRGGBB (optional)."),
-                    "pattern" to str("What the background figures show, 2-5 English words on the theme's subject (e.g. \"coffee desserts\", \"space rockets stars\")."),
-                    "density" to enumOf("sparse", "normal", "dense"),
+                    *(themeColourProps() + patternProps(subjectKey = "pattern") + styleProps()).toTypedArray(),
                 ),
                 "name", "dark", "accent", "outgoing", "background", "pattern",
             ))
             put(fn(
                 "propose_pattern",
                 "Make a chat background of drawn figures on its own (no theme). It is kept among the user's patterns " +
-                    "(Appearance → Chat background → Patterns); the user decides whether to put it on.",
+                    "(Appearance → Chat background → Patterns); the user decides whether to put it on. For the figures, first call " +
+                    "find_icons and pass the best 6-14 names in \"icons\".",
                 props(
                     "name" to str("Short name in English (1-3 words), whatever language the chat is in."),
-                    "subject" to str("What the figures show, 2-5 English words (e.g. \"cats fish\")."),
                     "background" to str("Background colour, #RRGGBB (optional)."),
+                    "background2" to str("Second background colour for a gradient, #RRGGBB (optional)."),
+                    "background3" to str("Third background colour, #RRGGBB (optional)."),
+                    "background4" to str("Fourth background colour, #RRGGBB (optional)."),
+                    "gradient" to gradientProp(),
                     "ink" to str("Figure colour, #RRGGBB (optional)."),
-                    "density" to enumOf("sparse", "normal", "dense"),
-                    "size" to enumOf("small", "medium", "large"),
+                    *patternProps(subjectKey = "subject").filter { it.first != "ink" }.toTypedArray(),
                 ),
                 "name", "subject",
             ))
             put(fn(
                 "find_icons",
-                "Look up figures for a pattern in the app's library of ~1700 line icons, by English words (\"cat fish bone\"). Returns names for \"icons\".",
+                "Look up figures for a pattern by English words (\"cat fish bone\"): Alpha's own drawn figures (names start with d_) " +
+                    "come first, then ~1700 line icons. One noun per word works best, several words search each on its own. Returns " +
+                    "names to pass in \"icons\"; prefer d_ figures, they share one hand-drawn style.",
                 props("query" to str("English words for the subject.")), "query",
             ))
             if (p.imageModel.isNotBlank()) put(fn(
@@ -253,36 +246,40 @@ object AssistantTools {
                     val base = themeOf(a) ?: return "error: accent and outgoing must be colours like #F59E0B; got accent=\"" +
                         a.optString("accent").take(24) + "\", outgoing=\"" + a.optString("outgoing").take(24) + "\". Call propose_theme again."
                     val subject = a.optString("pattern").ifBlank { a.optString("name") }
+                    val options = patternOptions(a)
                     // Every theme comes with its own background, drawn here from the theme's colours.
-                    val spec = com.alphamessenger.ui.theme.ThemePattern.forTheme(base, subject,
-                        density = com.alphamessenger.ui.theme.ThemePattern.densityOf(a.optString("density")),
+                    val spec = com.alphamessenger.ui.theme.ThemePattern.forTheme(base, subject, options,
                         more = listOfNotNull(colourOf(a.optString("background3")), colourOf(a.optString("background4"))),
                         degrees = com.alphamessenger.ui.theme.ThemePattern.degreesOf(a.optString("gradient")))
-                    val t = base.copy(pattern = spec)
+                    val style = styleOf(a)
+                    val t = base.copy(pattern = spec, style = style)
                     run.step("🎨 " + t.name)
                     val link = t.link()
                     run.post { run.repository.insertAssistantMessage(run.chatId, link) }
                     AssistantStore.log(p.name, JournalEntry.Kind.ACT, "theme", t.name)
                     run.stored()
-                    "Done: the theme card \"" + t.name + "\" with its chat background is in the chat; the user previews it and applies it there. " +
-                        "Say a word about it; do not repeat any link."
+                    "Done: the theme card \"" + t.name + "\" is in the chat with its background" + (if (style != null) " and its bubbles, text and glass" else "") +
+                        "; the user previews it and applies it there." + unknownIcons(options.icons) + " Say a word about it; do not repeat any link."
                 }
                 "find_icons" -> {
-                    val found = com.alphamessenger.ui.theme.PatternIcons.search(a.optString("query"), 60)
-                    if (found.isEmpty()) "Nothing for \"${a.optString("query").take(60)}\": try simpler English words (one noun each)."
+                    val q = a.optString("query")
+                    val found = (com.alphamessenger.ui.theme.ThemePattern.figuresFor(q) + com.alphamessenger.ui.theme.PatternIcons.search(q, 60)).distinct().take(60)
+                    if (found.isEmpty()) "Nothing for \"${q.take(60)}\": try simpler English words (one noun each)."
                     else found.joinToString(", ")
                 }
                 "propose_pattern" -> {
-                    val bg = colourOf(a.optString("background"))
+                    val bg = listOfNotNull(colourOf(a.optString("background")), colourOf(a.optString("background2")),
+                        colourOf(a.optString("background3")), colourOf(a.optString("background4")))
+                    val options = patternOptions(a)
                     val spec = com.alphamessenger.ui.theme.ThemePattern.standalone(
-                        a.optString("name").ifBlank { "AI" }, a.optString("subject").ifBlank { a.optString("name") }, emptyList(),
-                        bg, colourOf(a.optString("ink")), dark = bg?.let { it.luminance() < 0.45f } ?: false,
-                        com.alphamessenger.ui.theme.ThemePattern.densityOf(a.optString("density")),
-                        com.alphamessenger.ui.theme.ThemePattern.sizeOf(a.optString("size")))
+                        a.optString("name").ifBlank { "AI" }, a.optString("subject").ifBlank { a.optString("name") }, options,
+                        bg, dark = bg.firstOrNull()?.let { it.luminance() < 0.45f } ?: false,
+                        degrees = com.alphamessenger.ui.theme.ThemePattern.degreesOf(a.optString("gradient")))
                     run.step("🧩 " + spec.name)
                     run.post { com.alphamessenger.ui.theme.PatternStore.save(run.ctx, spec) }
                     AssistantStore.log(p.name, JournalEntry.Kind.ACT, "pattern", spec.name)
-                    "Done: the pattern is kept in Appearance → Chat background → Patterns; tell the user to tap it there to put it on."
+                    "Done: the pattern is kept in Appearance → Chat background → Patterns; tell the user to tap it there to put it on." +
+                        unknownIcons(options.icons)
                 }
                 "remember" -> {
                     val owner = run.memoryOwner ?: return "error: memory is off"
@@ -451,7 +448,8 @@ object AssistantTools {
             tint = 40, accent = accent, gradient = c("outgoing2") != null,
             out1 = out, out2 = c("outgoing2") ?: out,
             incoming = c("incoming"), background = c("background"), background2 = c("background2"),
-        )
+            panels = c("panels"), tick = c("ticks") ?: c("tick"),
+        ).let { t -> a.num("tint")?.let { t.copy(tint = it.toInt().coerceIn(0, 100)) } ?: t }
     }
 
     /** A colour as models write it: #RGB, #RRGGBB, #RRGGBBAA (alpha dropped), with or without #, or rgb(r, g, b). */
@@ -480,6 +478,103 @@ object AssistantTools {
         .put("properties", JSONObject().apply { p.forEach { (k, v) -> put(k, v) } })
 
     private fun str(d: String) = JSONObject().put("type", "string").put("description", d)
+    private fun number(d: String, min: Double, max: Double) = JSONObject().put("type", "number").put("minimum", min).put("maximum", max).put("description", d)
+    private fun bool(d: String) = JSONObject().put("type", "boolean").put("description", d)
+    private fun gradientProp() = JSONObject().put("type", "string").put("enum", JSONArray(listOf("vertical", "diagonal", "horizontal", "mesh")))
+        .put("description", "How the background colours blend: top to bottom, diagonal, left to right, or mesh (soft patches of each colour in the corners, best with 3-4 colours).")
+
+    private fun themeColourProps(): List<Pair<String, JSONObject>> = listOf(
+        "name" to str("Short theme name in English (1-3 words, e.g. \"Coffee Night\"), whatever language the chat is in: themes are shared with people of every language."),
+        "dark" to bool("A dark theme (light text) or a light one."),
+        "accent" to str("Accent colour: buttons, links, switches, badges, #RRGGBB."),
+        "outgoing" to str("Own message bubbles, #RRGGBB."),
+        "outgoing2" to str("Second colour of own bubbles for a gradient, #RRGGBB (optional)."),
+        "incoming" to str("Other people's bubbles, #RRGGBB (optional; text on it is kept readable)."),
+        "background" to str("Chat and screen background, #RRGGBB."),
+        "background2" to str("Second background colour, #RRGGBB (optional): makes the background a gradient."),
+        "background3" to str("Third background colour, #RRGGBB (optional)."),
+        "background4" to str("Fourth background colour, #RRGGBB (optional)."),
+        "gradient" to gradientProp(),
+        "panels" to str("Bars, cards, menus and sheets, #RRGGBB (optional; else derived from the background)."),
+        "ticks" to str("The \"read\" ticks, #RRGGBB (optional)."),
+        "tint" to number("How much the accent tints a background left unset, 0 = neutral grey, 100 = strongly tinted.", 0.0, 100.0),
+    )
+
+    private fun patternProps(subjectKey: String): List<Pair<String, JSONObject>> = listOf(
+        subjectKey to str("What the background figures show, 2-5 English words on the subject (e.g. \"coffee desserts\", \"space rockets stars\"); used when \"icons\" is not given or too short."),
+        "icons" to arr("Figure names from find_icons (6-14 that suit the subject and each other); they all go into the pattern."),
+        "density" to enumOf("sparse", "normal", "dense"),
+        "figure_size" to enumOf("small", "medium", "large"),
+        "layout" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("scatter", "grid")))
+            .put("description", "scatter: evenly spread like a hand-drawn wallpaper; grid: a calm staggered lattice."),
+        "tilt" to number("The largest turn of a figure either way, degrees (0 = all upright, 12 = lively, 30 = playful).", 0.0, 45.0),
+        "strength" to number("How strongly the figures show over the background (0.1 = a whisper, 0.2 = usual, 0.4 = bold).", 0.05, 0.6),
+        "line_width" to number("Line width of the figures (1.7 = usual).", 0.8, 3.5),
+        "softness" to number("Soft focus of the figures (0 = sharp, 4 = dreamy).", 0.0, 12.0),
+        "depth" to number("Ink strength varies between this and full across figures, for depth (1 = flat, 0.6 = deep).", 0.4, 1.0),
+        "ink" to str("Figure colour, #RRGGBB (optional; else the accent)."),
+        "fill_style" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("flat", "glow", "cut")))
+            .put("description", "flat: figures in one ink; glow: figures lit by a vivid gradient; cut: figures cut out of the ground, a vivid gradient showing through. glow/cut look rich on dark themes."),
+        "fill_colors" to arr("2-4 colours #RRGGBB for the glow/cut gradient (optional; else hues around the ink)."),
+    )
+
+    private fun styleProps(): List<Pair<String, JSONObject>> = listOf(
+        "bubble_corners" to number("Corner radius of message bubbles, dp (4 = sharp, 18 = usual, 24 = round). Optional.", 4.0, 24.0),
+        "bubble_tail" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("top", "bottom")))
+            .put("description", "Where a run of bubbles has its tail. Optional."),
+        "text_size" to number("Message text size, 1 = usual. Optional.", 0.85, 1.45),
+        "glass" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("frost", "dim", "solid")))
+            .put("description", "The chat's bars and panels: frosted glass, see-through dimmed, or solid. Optional."),
+        "floating_bars" to bool("The chat's top bar and input as floating pills (true) or full-width bars (false). Optional."),
+        "glass_blur" to number("Blur of the frosted glass, dp. Optional.", 4.0, 32.0),
+        "panel_opacity" to number("How much of the panel colour lies over the glass. Optional.", 0.2, 0.9),
+        "edge_haze" to number("Haze where messages fade under the bars, 0 = none. Optional.", 0.0, 1.0),
+        "menu_opacity" to number("How solid the message menu is. Optional.", 0.3, 1.0),
+    )
+
+    /** Names the model gave that are not figures, so it learns to take them from find_icons. */
+    private fun unknownIcons(icons: List<String>): String {
+        val bad = icons.map { it.trim().lowercase() }.filter { it.isNotEmpty() && com.alphamessenger.ui.theme.motifPath(it) == null }
+        return if (bad.isEmpty()) "" else " Not figures, left out: " + bad.take(8).joinToString(", ") + " (take names from find_icons)."
+    }
+
+    private fun JSONObject.num(k: String): Float? = if (has(k)) optDouble(k).takeIf { !it.isNaN() }?.toFloat() else null
+
+    private fun patternOptions(a: JSONObject): com.alphamessenger.ui.theme.PatternOptions {
+        val icons = a.optJSONArray("icons")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } }
+            ?: a.optString("icons").split(Regex("[,\\s]+")).filter { it.isNotBlank() }
+        return com.alphamessenger.ui.theme.PatternOptions(
+            icons = icons.take(24),
+            density = com.alphamessenger.ui.theme.ThemePattern.densityOf(a.optString("density")),
+            size = com.alphamessenger.ui.theme.ThemePattern.sizeOf(a.optString("figure_size").ifBlank { a.optString("size") }),
+            arrange = com.alphamessenger.ui.theme.ThemePattern.arrangeOf(a.optString("layout")),
+            rotate = a.num("tilt") ?: 12f,
+            opacity = a.num("strength"),
+            stroke = a.num("line_width") ?: 1.7f,
+            blur = a.num("softness") ?: 0f,
+            depth = a.num("depth") ?: 0.8f,
+            ink = colourOf(a.optString("ink")),
+            fx = com.alphamessenger.ui.theme.PatternFx.of(a.optString("fill_style")),
+            fxColors = a.optJSONArray("fill_colors")?.let { arr -> (0 until arr.length()).mapNotNull { colourOf(arr.optString(it)) } }.orEmpty(),
+        )
+    }
+
+    private fun styleOf(a: JSONObject): com.alphamessenger.ui.theme.ThemeStyle? {
+        fun f(k: String, r: ClosedFloatingPointRange<Float>) = a.num(k)?.coerceIn(r)
+        fun b(k: String) = if (a.has(k)) a.optBoolean(k) else null
+        val S = com.alphamessenger.ui.theme.ThemeStyle
+        return com.alphamessenger.ui.theme.ThemeStyle(
+            radius = f("bubble_corners", S.RADIUS),
+            tailBottom = when (a.optString("bubble_tail").lowercase()) { "bottom" -> true; "top" -> false; else -> null },
+            textScale = f("text_size", S.TEXT),
+            glass = a.optString("glass").lowercase().takeIf { it in S.GLASS },
+            floating = b("floating_bars"),
+            blur = f("glass_blur", S.BLUR),
+            panelOpacity = f("panel_opacity", S.OPACITY),
+            haze = f("edge_haze", S.HAZE),
+            menuOpacity = f("menu_opacity", S.MENU),
+        ).takeIf { !it.isEmpty }
+    }
     private fun arr(d: String) = JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", d)
 
     /** What is never kept in memory: key-like strings and things said to be passwords. */
@@ -492,7 +587,7 @@ object AssistantTools {
     }
 
     private val THEME_IN_MD = Regex("\\[([^\\]]*)]\\((" + Regex.escape(com.alphamessenger.ui.theme.THEME_LINK_PREFIX) + "[^)\\s]*)\\)")
-    private val THEME_BARE = Regex(Regex.escape(com.alphamessenger.ui.theme.THEME_LINK_PREFIX) + "[A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)?")
+    private val THEME_BARE = Regex(Regex.escape(com.alphamessenger.ui.theme.THEME_LINK_PREFIX) + "[A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+){0,2}")
 
     /**
      * A theme link the model typed itself is kept only if it opens: a broken one

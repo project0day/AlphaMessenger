@@ -9,10 +9,12 @@ object AssistantIntents {
     class Intent(
         /** The tools to offer; null = all (nothing recognised: an open question). */
         val tools: Set<String>?,
-        /** The tool the reply must call, or null. */
+        /** The tool the reply must call first, or null. */
         val force: String?,
         /** A theme or a background was asked for (the reply is checked for a call). */
         val look: Boolean,
+        /** The tool the round after that must call: a look picks its figures first, then is made. */
+        val then: String? = null,
     )
 
     // Word starts only: "фон" is inside "телефон", "тему" inside "систему", "обои" inside "обоих".
@@ -46,11 +48,11 @@ object AssistantIntents {
         if (WEB.containsMatchIn(text)) tools += setOf("web_search", "read_page", "open_url")
         if (IMAGE.containsMatchIn(text)) tools += setOf("generate_image", "propose_wallpaper")
         if (VOICE.containsMatchIn(text)) tools += "speak"
-        val force = when {
+        val make = when {
             !look -> null
             themeAsked -> "propose_theme"
             else -> "propose_pattern"
         }
-        return Intent(if (tools.isEmpty()) null else tools + ALWAYS, force, look)
+        return Intent(if (tools.isEmpty()) null else tools + ALWAYS, if (make != null) "find_icons" else null, look, then = make)
     }
 }

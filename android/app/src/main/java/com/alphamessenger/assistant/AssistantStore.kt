@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,13 +34,27 @@ data class AssistantProfile(
     val memory: Boolean = false,
     /** How hard the model thinks before it answers; AUTO leaves it to the service. */
     val thinking: AssistantThinking = AssistantThinking.AUTO,
+    /** The model's context in thousands of tokens: [CONTEXT_AUTO], or [CONTEXT_FULL] to never summarize. */
+    val context: Int = CONTEXT_AUTO,
 ) {
     val chatId: String get() = CHAT_PREFIX + id
     val isCouncil: Boolean get() = members.isNotEmpty()
 
+    /** The context in tokens; null when the conversation is never summarized. */
+    val contextTokens: Int? get() = when {
+        context == CONTEXT_FULL -> null
+        context <= 0 -> AUTO_CONTEXT_K * 1000
+        else -> context * 1000
+    }
+
     companion object {
         /** Mirrors the core: only chats it created on this phone carry it. */
         const val CHAT_PREFIX = "assistant:"
+        const val CONTEXT_AUTO = 0
+        const val CONTEXT_FULL = -1
+        const val AUTO_CONTEXT_K = 64
+        /** The choices offered, in thousands of tokens. */
+        val CONTEXT_SIZES = listOf(32, 128, 200, 1000)
     }
 }
 
@@ -210,6 +225,23 @@ object AssistantStore {
         prefs?.edit()?.apply { if (key.isBlank()) remove("search_key") else putString("search_key", key.trim()) }?.apply()
     }
 
+    /** The last "check all models" of a service, by model id; kept per address so every profile on it shares it. */
+    fun modelHealth(endpoint: String): Map<String, ModelHealth> {
+        val o = runCatching { JSONObject(prefs?.getString(healthKey(endpoint), null) ?: return emptyMap()) }.getOrNull() ?: return emptyMap()
+        return o.keys().asSequence().associateWith { m ->
+            val h = o.getJSONObject(m)
+            ModelHealth(h.optBoolean("ok"), h.optLong("ms"), h.optString("why"))
+        }
+    }
+
+    fun setModelHealth(endpoint: String, health: Map<String, ModelHealth>) {
+        val o = JSONObject()
+        health.forEach { (m, h) -> o.put(m, JSONObject().put("ok", h.ok).put("ms", h.ms).put("why", h.why)) }
+        prefs?.edit()?.putString(healthKey(endpoint), o.toString())?.apply()
+    }
+
+    private fun healthKey(endpoint: String) = "health:" + endpoint.trim().trimEnd('/').lowercase()
+
     fun save(p: AssistantProfile, apiKey: String?) {
         val list = _profiles.value.filterNot { it.id == p.id } + p
         val before = profile(p.id)
@@ -250,6 +282,13 @@ object AssistantStore {
         val next = (listOf(s) + summaries(chatId).filterNot { it.lastId == replaces || it.lastId == s.lastId }).take(SUMMARIES_MAX)
         prefs?.edit()?.putString("sum:$chatId", JSONArray(next.map { JSONObject().put("l", it.lastId).put("t", it.text) }).toString())?.apply()
     }
+
+    private val _contextFill = MutableStateFlow<Map<String, Float>>(emptyMap())
+    /** How full each chat's context is: 1 is where its older part gets summarized. */
+    val contextFill: StateFlow<Map<String, Float>> = _contextFill.asStateFlow()
+
+    fun setContextFill(chatId: String, fill: Float?) =
+        _contextFill.update { if (fill == null) it - chatId else it + (chatId to fill) }
 
     fun delete(id: String) {
         val list = _profiles.value.filterNot { it.id == id }
@@ -297,7 +336,7 @@ object AssistantStore {
         .put("perms", JSONArray(perms.map { it.name }))
         .put("image", imageModel).put("tts", ttsModel).put("voice", ttsVoice).put("video", videoModel)
         .put("members", JSONArray(members)).put("each", eachOwn).put("mem", memory)
-        .put("think", thinking.name)
+        .put("think", thinking.name).put("ctx", context)
 
     private fun profileOf(o: JSONObject): AssistantProfile? {
         val id = o.optString("id").takeIf { it.isNotBlank() } ?: return null
@@ -313,9 +352,13 @@ object AssistantStore {
             eachOwn = o.optBoolean("each"),
             memory = o.optBoolean("mem"),
             thinking = runCatching { AssistantThinking.valueOf(o.optString("think")) }.getOrDefault(AssistantThinking.AUTO),
+            context = o.optInt("ctx", AssistantProfile.CONTEXT_AUTO),
         )
     }
 }
 
 /** One thing an assistant remembers about the user. */
 data class MemoryFact(val text: String, val at: Long)
+
+/** One model's answer to a short ping: how fast, or why it stayed silent. */
+data class ModelHealth(val ok: Boolean, val ms: Long, val why: String)
