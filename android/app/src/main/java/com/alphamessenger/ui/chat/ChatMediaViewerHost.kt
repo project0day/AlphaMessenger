@@ -29,15 +29,28 @@ internal fun ChatMediaViewerHost(
     // A whisper or a view-once is opened only from its own row, under its own rules:
     // paging through the chat's media must never reach it.
     // A photo folded into an album already comes with the album: listing its own row too repeats it.
-    val galleryMsgs = remember(state.messages, state.whispers) {
-        state.messages.filterNot { it.hiddenInAlbum || it.isDeleted || it.isOneTime || it.id in state.whispers }.flatMap { m ->
+    // Senders by their real names, as the bubbles show them, never the "peer…XX" placeholder.
+    fun named(m: MessageUi): MessageUi {
+        if (m.isOutgoing) return m
+        val real = state.peerProfiles[m.senderId]?.displayName?.takeIf { it.isNotBlank() }
+            ?: state.peerDisplayName.takeIf { it.isNotBlank() && !state.isGroup }
+        return if (real != null) m.copy(senderName = real) else m
+    }
+    val galleryMsgs = remember(state.messages, state.whispers, state.peerProfiles, state.peerDisplayName) {
+        state.messages.filterNot { it.hiddenInAlbum || it.isDeleted || it.isOneTime || it.id in state.whispers }.map(::named).flatMap { m ->
             // The album caption belongs to the album: every item shows it.
-            m.albumItems?.map { it.copy(mediaCaption = it.mediaCaption ?: m.mediaCaption) } ?: listOf(m)
+            m.albumItems?.map { named(it).copy(mediaCaption = it.mediaCaption ?: m.mediaCaption) } ?: listOf(m)
         }
     }
+    // A picture sent as a file opens among the chat's files, every kind with a page of its own;
+    // a photo or video opens among the photos and videos.
+    val openedAsFile = remember(o.fullscreenMediaMessageId, galleryMsgs) {
+        galleryMsgs.firstOrNull { it.id == o.fullscreenMediaMessageId }?.mediaType == "file"
+    }
     // A place opens its own map, not a page here: paging over it would show black.
-    val galleryItems = remember(galleryMsgs) {
-        galleryMsgs.mapNotNull { it.toMediaItem() }.filter { it.kind != com.alphamessenger.ui.chat.media.MediaItem.Kind.LOCATION }
+    val galleryItems = remember(galleryMsgs, openedAsFile) {
+        if (openedAsFile) galleryMsgs.filter { it.mediaType == "file" }.mapNotNull { it.toMediaItem(withDocuments = true) }
+        else galleryMsgs.mapNotNull { it.toMediaItem() }.filter { it.kind != com.alphamessenger.ui.chat.media.MediaItem.Kind.LOCATION }
     }
     // MediaItem.id == MessageUi.id → reverse mapping for Overlay actions.
     val msgById = remember(galleryMsgs) { galleryMsgs.associateBy { it.id } }

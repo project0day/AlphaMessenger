@@ -84,6 +84,7 @@ fun GroupAvatarLayer(
         IntArray(rendered.size) { -1 }.also { a -> runs.forEachIndexed { r, (n, o) -> for (k in n..o) a[k] = r } }
     }
     val click by rememberUpdatedState(onAvatarClick)
+    val atBottom = com.alphamessenger.ui.theme.LocalBubbleTailBottom.current
 
     // Which runs are on screen: changes only when one comes or goes.
     val visible by remember(runs, idToIndex, runOf) {
@@ -118,6 +119,13 @@ fun GroupAvatarLayer(
                                 val itemTop = h - before - it.offset - it.size
                                 if (idx == oldest) top = itemTop + (AvatarLayerDividers.heightPx[head.id] ?: 0) + headGapPx
                                 if (idx == newest) bottom = itemTop + it.size - tailGapPx
+                            }
+                            if (atBottom) {
+                                // Beside the run's newest bubble; held above the composer while
+                                // the run passes, and pushed up by the run's own top edge.
+                                val y = maxOf(minOf(bottom, h - before) - avPx, top)
+                                if (!y.isInfinite()) p.placeWithLayer(leftPx, y.toInt())
+                                return@layout
                             }
                             var y = maxOf(top, limitPx)
                             // How far the run's end has gone past the header, in avatar heights.

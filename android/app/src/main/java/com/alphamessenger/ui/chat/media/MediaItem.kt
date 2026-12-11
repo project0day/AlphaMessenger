@@ -66,10 +66,11 @@ data class MediaItem(
     }
 }
 
-fun MessageUi.toMediaItem(): MediaItem? {
+/** [withDocuments]: files that are not pictures get a page of their own (paging through a chat's files). */
+fun MessageUi.toMediaItem(withDocuments: Boolean = false): MediaItem? {
     if (!isMedia) return null
     val kind = MediaItem.kindOf(mediaType, mediaFilename)
-    if (kind == MediaItem.Kind.DOCUMENT) return null
+    if (kind == MediaItem.Kind.DOCUMENT && !withDocuments) return null
     if (mediaRefJson == null && localMediaPath == null) return null
     return MediaItem(
         id = id,

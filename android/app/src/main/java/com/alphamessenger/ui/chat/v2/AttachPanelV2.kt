@@ -168,6 +168,8 @@ fun AttachPanelV2(
     onSendSilent: (() -> Unit)? = null,
     /** Beside Send in the caption bar: the view timer (null = not offered). */
     timer: (@Composable () -> Unit)? = null,
+    /** Only what an assistant can read: no music, place, poll or whisper. */
+    mediaOnly: Boolean = false,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
@@ -405,10 +407,12 @@ fun AttachPanelV2(
                 ) {
                     AttachAction(stringResource(R.string.perm_camera), AlphaIcons.Outlined.CameraAlt, Color(0xFF3D8BFD), colors, onCamera)
                     AttachAction(stringResource(R.string.media_kind_file), AlphaIcons.Outlined.Folder, Color(0xFF2FB36B), colors, onFile)
-                    AttachAction(stringResource(R.string.media_kind_music), AlphaIcons.Outlined.MusicNote, Color(0xFFF2832C), colors, onMusic)
-                    AttachAction(stringResource(R.string.attach_geo), AlphaIcons.Outlined.LocationOn, Color(0xFF22A6D6), colors, onLocation)
-                    AttachAction(stringResource(R.string.poll_label), AlphaIcons.Outlined.Poll, Color(0xFFDDA21C), colors) { com.alphamessenger.ui.chat.poll.PollUi.compose = true }
-                    AttachAction(stringResource(R.string.attach_whisper), AlphaIcons.Outlined.GraphicEq, Color(0xFF8B5CF6), colors, onSecretNote)
+                    if (!mediaOnly) {
+                        AttachAction(stringResource(R.string.media_kind_music), AlphaIcons.Outlined.MusicNote, Color(0xFFF2832C), colors, onMusic)
+                        AttachAction(stringResource(R.string.attach_geo), AlphaIcons.Outlined.LocationOn, Color(0xFF22A6D6), colors, onLocation)
+                        AttachAction(stringResource(R.string.poll_label), AlphaIcons.Outlined.Poll, Color(0xFFDDA21C), colors) { com.alphamessenger.ui.chat.poll.PollUi.compose = true }
+                        AttachAction(stringResource(R.string.attach_whisper), AlphaIcons.Outlined.GraphicEq, Color(0xFF8B5CF6), colors, onSecretNote)
+                    }
                 }
             }
         }

@@ -23,6 +23,7 @@ private val KEY_UI_FONT = stringPreferencesKey("ui_font_size")
 private val KEY_MSG_FONT = stringPreferencesKey("msg_font_size")
 private val KEY_MSG_SCALE = androidx.datastore.preferences.core.floatPreferencesKey("msg_font_scale")
 private val KEY_BUBBLE_RADIUS = androidx.datastore.preferences.core.floatPreferencesKey("bubble_radius")
+private val KEY_BUBBLE_TAIL_BOTTOM = androidx.datastore.preferences.core.booleanPreferencesKey("bubble_tail_bottom")
 private val KEY_WALLPAPER_ID = stringPreferencesKey("chat_wallpaper_id")
 private val KEY_WALLPAPER_URI = stringPreferencesKey("chat_wallpaper_uri")
 /** The backgrounds the user made, newest first (ids, ";"-joined). */
@@ -272,6 +273,15 @@ class ThemeViewModel @Inject constructor(
 
     fun setBubbleRadius(dp: Float) {
         viewModelScope.launch { dataStore.edit { it[KEY_BUBBLE_RADIUS] = dp.coerceIn(BUBBLE_RADIUS_MIN, BUBBLE_RADIUS_MAX) } }
+    }
+
+    /** The tail sits at the bottom of the newest bubble of a run (else at the top of the oldest). */
+    val bubbleTailBottom: StateFlow<Boolean> = dataStore.data
+        .map { it[KEY_BUBBLE_TAIL_BOTTOM] ?: false }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    fun setBubbleTailBottom(bottom: Boolean) {
+        viewModelScope.launch { dataStore.edit { it[KEY_BUBBLE_TAIL_BOTTOM] = bottom } }
     }
 
     // ── Chat wallpaper (default / solid / gradient / gallery) ─────────

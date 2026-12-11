@@ -143,6 +143,8 @@ fun InputBarV2(
     mentionCandidates: List<MentionCandidate> = emptyList(),
     /** A caption being edited keeps the caption limit: past it the count turns red and Send waits. */
     charLimit: Int? = null,
+    /** An assistant chat's own controls, in the lower row next to Send; Send there also records and stops. */
+    assistantTools: (@Composable () -> Unit)? = null,
 ) {
     // Mirror the external String `value` into the persistent TextFieldValue.
     LaunchedEffect(value) {
@@ -242,8 +244,10 @@ fun InputBarV2(
     // Two rows: once the text needs a second line the field takes the whole
     // width and its buttons move to a row under the text. Latched until the
     // text is cleared — the wider field must not bounce it back to one row.
-    var twoRow by remember { mutableStateOf(false) }
-    LaunchedEffect(value.isBlank()) { if (value.isBlank()) twoRow = false }
+    // An assistant chat always has two rows: its tools live in the lower one.
+    var wrapped by remember { mutableStateOf(false) }
+    LaunchedEffect(value.isBlank()) { if (value.isBlank()) wrapped = false }
+    val twoRow = wrapped || assistantTools != null
     val sendBg = when {
         isRecording -> Color(0xFFEB5757)
         hasText && (cooling || overLimit) -> colors.textMuted
@@ -270,6 +274,37 @@ fun InputBarV2(
             onLater = onSendLongPress,
             onSilent = onSendSilent,
         )
+    }
+    // Send, the held mic and Stop in one button: at the end of the single row, or of an assistant's lower row.
+    val mainButton: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { side ->
+        Box(
+            modifier = micModifier.size(side)
+                // While pressed the enlarged mic must sit ABOVE the other
+                // input panels (otherwise its left edge slides behind them).
+                .then(if (!hasText && (micPressed || isRecording)) Modifier.zIndex(6f) else Modifier)
+                .then(if (!hasText) Modifier.graphicsLayer {
+                    translationX = micDx
+                    translationY = micDy
+                    scaleX = micScale; scaleY = micScale
+                } else Modifier)
+                .clip(CircleShape)
+                .background(sendBg)
+                .then(sendClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (stopping) Box(
+                Modifier.size(15.dp).clip(RoundedCornerShape(3.dp)).background(Color.White),
+            ) else if (hasText && cooling) Text(
+                cooldownLabel, color = Color.White, fontSize = 12.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1,
+            ) else Icon(
+                imageVector = if (hasText) AlphaIcons.AutoMirrored.Outlined.Send else AlphaIcons.Outlined.Mic,
+                contentDescription = if (hasText) stringResource(R.string.common_send) else stringResource(R.string.voice_note_label),
+                tint = if (isRecording) Color.White.copy(alpha = micAlpha) else Color.White,
+                modifier = Modifier.size(22.dp),
+            )
+            sendOptions()
+        }
     }
     val emojiIcon = if (emojiOpen) AlphaIcons.Outlined.Keyboard else com.alphamessenger.ui.components.AlphaIcons.Expressions
     val emojiLabel = if (emojiOpen) stringResource(R.string.preview_keyboard) else stringResource(R.string.chat_emoji)
@@ -326,7 +361,7 @@ fun InputBarV2(
                         maxHeight = MAX_FIELD_HEIGHT,
                         onChange = { replace(it) },
                         onTapped = onInputFocused,
-                        onMultiline = { if (!twoRow) twoRow = true },
+                        onMultiline = { if (!wrapped) wrapped = true },
                         modifier = Modifier.weight(1f),
                     )
                     if (!twoRow) {
@@ -346,6 +381,7 @@ fun InputBarV2(
                         FieldIcon(AlphaIcons.Outlined.AttachFile, stringResource(R.string.chat_attach_a11y), colors.textMuted, enabled, onAttach, height = 40.dp)
                         FieldIcon(AlphaIcons.Outlined.PhotoCamera, stringResource(R.string.perm_camera), colors.textMuted, enabled, onCamera, height = 40.dp)
                         if (onOpenScheduled != null) ScheduledIcon(colors, enabled, onOpenScheduled)
+                        assistantTools?.invoke()
                         Spacer(Modifier.weight(1f))
                         // Length of a long text (a text past one message goes out in parts).
                         val remaining = charLimit?.let { it - value.length }
@@ -360,13 +396,13 @@ fun InputBarV2(
                             fontSize = 12.sp, maxLines = 1,
                             modifier = Modifier.padding(end = 8.dp),
                         )
-                        Box(
+                        if (assistantTools != null && !readOnly) mainButton(44.dp) else Box(
                             Modifier.size(40.dp).clip(CircleShape).background(sendBg).then(sendClick),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (cooling) Text(cooldownLabel, color = Color.White, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
                             else Icon(AlphaIcons.AutoMirrored.Outlined.Send, stringResource(R.string.common_send), tint = Color.White, modifier = Modifier.size(20.dp))
-                            if (twoRow) sendOptions()
+                            sendOptions()
                         }
                     }
                 }
@@ -377,34 +413,7 @@ fun InputBarV2(
                 if (readOnly) {
                     Spacer(Modifier.size(48.dp))
                 } else {
-                    Box(
-                        modifier = micModifier.size(48.dp)
-                            // While pressed the enlarged mic must sit ABOVE the other
-                            // input panels (otherwise its left edge slides behind them).
-                            .then(if (!hasText && (micPressed || isRecording)) Modifier.zIndex(6f) else Modifier)
-                            .then(if (!hasText) Modifier.graphicsLayer {
-                                translationX = micDx
-                                translationY = micDy
-                                scaleX = micScale; scaleY = micScale
-                            } else Modifier)
-                            .clip(CircleShape)
-                            .background(sendBg)
-                            .then(sendClick),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (stopping) Box(
-                            Modifier.size(15.dp).clip(RoundedCornerShape(3.dp)).background(Color.White),
-                        ) else if (hasText && cooling) Text(
-                            cooldownLabel, color = Color.White, fontSize = 12.sp,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1,
-                        ) else Icon(
-                            imageVector = if (hasText) AlphaIcons.AutoMirrored.Outlined.Send else AlphaIcons.Outlined.Mic,
-                            contentDescription = if (hasText) stringResource(R.string.common_send) else stringResource(R.string.voice_note_label),
-                            tint = if (isRecording) Color.White.copy(alpha = micAlpha) else Color.White,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        if (!twoRow) sendOptions()
-                    }
+                    mainButton(48.dp)
                 }
             }
         }

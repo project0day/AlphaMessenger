@@ -958,6 +958,7 @@ fun ChatScreen(
             colors = AlphaTheme.colorScheme,
             onPick = { at -> rescheduleId = null; viewModel.rescheduleHeld(id, at) },
             onDismiss = { rescheduleId = null },
+            initial = heldHere[id],
         )
     }
     var selectionMode by overlays::selectionMode
@@ -1809,7 +1810,11 @@ fun ChatScreen(
                     val at = idx + typingLead
                     androidx.compose.runtime.snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > at }
                     if (overlays.jumpOpensUnread) ScrollCoordinator.execute(listState, ScrollIntent.OpenAt(at))
-                    else { ScrollCoordinator.execute(listState, ScrollIntent.JumpTo(at)); highlightedId = rendered[idx].id }
+                    else {
+                        ScrollCoordinator.execute(listState, ScrollIntent.JumpTo(at)); highlightedId = rendered[idx].id
+                        // Highlighted in place at the bottom: no down button, so no way back to keep.
+                        if (isAtBottom && !newestEndHidden) overlays.returnStack.clear()
+                    }
                     overlays.jumpOpensUnread = false
                     if (focusMessageId?.substringBefore("#al") == target) viewModel.focusShown = focusMessageId
                     jumpRequest = null
@@ -2020,6 +2025,8 @@ fun ChatScreen(
                     }
                     if (msg.assistantThinking != null) {
                         com.alphamessenger.assistant.AssistantThinkingRow(msg.assistantThinking, colors)
+                    } else if (msg.assistantFooter != null) {
+                        com.alphamessenger.assistant.AssistantAnswerFooter(msg.assistantFooter, colors) { viewModel.assistant.regenerate(chatId) }
                     } else if (isAssistant && com.alphamessenger.assistant.liveGenOf(msg.id) != null) {
                         com.alphamessenger.assistant.AssistantGenPlaceholder(com.alphamessenger.assistant.liveGenOf(msg.id)!!, colors)
                     } else if (isAssistant && com.alphamessenger.assistant.wallpaperRowPath(msg) != null) {
@@ -2146,7 +2153,10 @@ fun ChatScreen(
                             isSelected = selectedIds.contains(msg.id),
                             onSwipeReply = { if (!readerOnly) replyAndType(patched) },
                             // A quote far above the loaded rows is paged in first, as a search hit is.
-                            onQuoteTap = { quotedId -> jumpRequest = quotedId.substringBefore("#al") },
+                            onQuoteTap = { quotedId ->
+                                overlays.returnStack.add(msg.id.substringBefore("#al"))
+                                jumpRequest = quotedId.substringBefore("#al")
+                            },
                             isHighlighted = highlightedId == msg.id,
                             mediaLoader = { ref -> viewModel.loadMediaTracked(ref, msg.id) },
                             cachedMediaPath = { ref -> viewModel.cachedMediaPath(ref) },
@@ -2315,8 +2325,11 @@ fun ChatScreen(
                     badge = unreadWhileScrolled,
                     writing = assistantLive != null || answerReveal.busy,
                     colors = colors,
+                    overlays = overlays,
                     onClick = {
-                        scope.launch {
+                        val back = overlays.returnStack.removeLastOrNull()
+                        if (back != null) jumpRequest = back
+                        else scope.launch {
                             ScrollCoordinator.execute(listState, ScrollIntent.ToBottom)
                             unreadWhileScrolled = 0
                         }
@@ -2392,6 +2405,7 @@ fun ChatScreen(
                 },
                 // Above the input row: the recording bars cover the row, never this.
                 header = {
+                if (isAssistant) com.alphamessenger.assistant.AssistantToolsPanel(chatId, colors) { onOpenAssistant(chatId.removePrefix(com.alphamessenger.assistant.AssistantProfile.CHAT_PREFIX)) }
                 // Edit banner (if editing) — prefill input, override send.
                 editingMsg?.let { em ->
                     ReplyPreview(
@@ -2444,6 +2458,7 @@ fun ChatScreen(
                         onGlass = true,
                         onStop = if (isAssistant && assistantLive != null) ({ viewModel.assistant.stop(chatId) }) else null,
                         mentionCandidates = mentionCandidates,
+                        assistantTools = if (isAssistant) ({ com.alphamessenger.assistant.AssistantToolsButton(chatId, colors) }) else null,
                         // Messages waiting for their time: calendar in the field.
                         onOpenScheduled = if (!scheduledMode && heldHere.isNotEmpty()) ({ onOpenScheduled(chatId) }) else null,
                         state = v2State,
@@ -2720,7 +2735,8 @@ fun ChatScreen(
                     sendDraft(caption)
                 }
             },
-            timer = glanceTimer.takeIf { !shareMode },
+            timer = glanceTimer.takeIf { !shareMode && !isAssistant },
+            mediaOnly = isAssistant,
         )
     }
 
@@ -2964,11 +2980,14 @@ private fun StopScrollWhenLeft(listState: androidx.compose.foundation.lazy.LazyL
 private fun ScrollToBottomFab(
     badge: Int,
     colors: AlphaColorScheme,
+    overlays: ChatOverlays,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     /** An answer is being written below: a ring turns around the button. */
     writing: Boolean = false,
 ) {
+    // Back at the newest: the way back up from quotes is spent.
+    DisposableEffect(overlays) { onDispose { overlays.returnStack.clear() } }
     Box(modifier = modifier) {
         // Main circular button — opaque accent at the bottom, arrow-down icon.
         Box(
@@ -4395,9 +4414,10 @@ private fun MessageBubble(
     val showTail = hasTail(message)
     val inChannel = com.alphamessenger.ui.channel.LocalChannelPostWidth.current != null
     val bubbleRadius = com.alphamessenger.ui.theme.LocalBubbleRadius.current
-    val bubbleShape = remember(message.isOutgoing, showTail, inChannel, bubbleRadius) {
+    val tailBottom = com.alphamessenger.ui.theme.LocalBubbleTailBottom.current
+    val bubbleShape = remember(message.isOutgoing, showTail, inChannel, bubbleRadius, tailBottom) {
         if (inChannel) androidx.compose.foundation.shape.RoundedCornerShape(com.alphamessenger.ui.channel.CHANNEL_BUBBLE_RADIUS)
-        else bubbleShape(outgoing = message.isOutgoing, showTail = showTail, radius = bubbleRadius)
+        else bubbleShape(outgoing = message.isOutgoing, showTail = showTail, radius = bubbleRadius, tailBottom = tailBottom)
     }
     val senderColor = remember(message.senderId) { senderColorFor(message.senderId) }
     // MediaKind is fixed at creation and never flips → a stable bubble type.
@@ -7119,11 +7139,15 @@ private val MusicTagCache = java.util.concurrent.ConcurrentHashMap<String, Pair<
 /** Channel entries of the chat menu: [reader] = a subscriber; [onLeave] null for the owner. */
 class ChannelMenu(val reader: Boolean, val onLeave: (() -> Unit)?)
 
-/** Does this bubble carry the tail? Never in a channel (its posts are plain rounded). */
+/**
+ * Does this bubble carry the tail? The oldest of a run (tail on top) or the newest
+ * (tail at the bottom). Never in a channel (its posts are plain rounded).
+ */
 @Composable
 @androidx.compose.runtime.ReadOnlyComposable
 internal fun hasTail(m: MessageUi): Boolean =
-    !m.isConsecutive && com.alphamessenger.ui.channel.LocalChannelPostWidth.current == null
+    (if (com.alphamessenger.ui.theme.LocalBubbleTailBottom.current) m.isLastInRun else !m.isConsecutive) &&
+        com.alphamessenger.ui.channel.LocalChannelPostWidth.current == null
 
 /** "2 messages · photo, video" — what the forward picker is about to send. */
 @Composable

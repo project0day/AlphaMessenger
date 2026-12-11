@@ -3,45 +3,42 @@ package com.alphamessenger.ui.chat
 import com.alphamessenger.ui.icons.AlphaIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alphamessenger.R
+import com.alphamessenger.ui.components.WheelPicker
 import com.alphamessenger.ui.theme.AlphaColorScheme
 import java.time.LocalDateTime
 import java.time.ZoneId
-
-/** Earliest allowed send time: a minute from now (a time in the past is not a schedule). */
-private fun earliest(): Long = System.currentTimeMillis() + 60_000L
 
 /** "Today, 20:00" / "Tomorrow, 09:00" / "12 Oct, 09:00". */
 @Composable
@@ -57,83 +54,85 @@ fun scheduleLabel(atMillis: Long): String {
     }
 }
 
-private fun atLocal(day: java.time.LocalDate, hour: Int): Long =
-    LocalDateTime.of(day, java.time.LocalTime.of(hour, 0)).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+/** How far ahead a message can be scheduled, in days. */
+private const val SCHEDULE_DAYS = 365
 
-/** Quick times + a full date/time picker. Only future times can be chosen. */
+/** The earliest moment a schedule may name: the first whole minute at least a minute away. */
+private fun earliestSlot(): LocalDateTime = LocalDateTime.now().plusMinutes(2).withSecond(0).withNano(0)
+
+/**
+ * Day, hour and minute wheels and one button that says when it sends.
+ * A time too early is put forward to the earliest allowed one.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ScheduleSendSheet(colors: AlphaColorScheme, onPick: (Long) -> Unit, onDismiss: () -> Unit) {
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var pickDate by remember { mutableStateOf(false) }
-    var pickedDay by remember { mutableStateOf<Long?>(null) }
-    var pastError by remember { mutableStateOf(false) }
-    val now = remember { LocalDateTime.now() }
-    val today = now.toLocalDate()
-    val quick = buildList {
-        add(stringResource(R.string.schedule_in_hour) to System.currentTimeMillis() + 3_600_000L)
-        if (now.hour < 19) add(stringResource(R.string.schedule_today_at, "20:00") to atLocal(today, 20))
-        add(stringResource(R.string.schedule_tomorrow_at, "09:00") to atLocal(today.plusDays(1), 9))
+fun ScheduleSendSheet(colors: AlphaColorScheme, onPick: (Long) -> Unit, onDismiss: () -> Unit, initial: Long? = null) {
+    val zone = ZoneId.systemDefault()
+    val today = remember { java.time.LocalDate.now(zone) }
+    val start = remember {
+        val min = earliestSlot()
+        initial?.let { LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it), zone) }?.takeIf { it.isAfter(min) } ?: min
     }
-    com.alphamessenger.ui.components.AlphaSheet(onDismissRequest = onDismiss, sheetState = sheet) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
-            Text(
-                stringResource(R.string.schedule_title), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            )
-            quick.forEach { (label, at) -> Line(AlphaIcons.Outlined.Schedule, label, colors) { onPick(at) } }
-            Line(AlphaIcons.Outlined.CalendarMonth, stringResource(R.string.schedule_pick), colors) { pickDate = true }
+    var day by remember { mutableIntStateOf(java.time.temporal.ChronoUnit.DAYS.between(today, start.toLocalDate()).toInt().coerceIn(0, SCHEDULE_DAYS)) }
+    var hour by remember { mutableIntStateOf(start.hour) }
+    var minute by remember { mutableIntStateOf(start.minute) }
+    val chosen = today.plusDays(day.toLong()).atTime(hour, minute)
+    LaunchedEffect(day, hour, minute) {
+        val min = earliestSlot()
+        if (chosen.isBefore(min)) {
+            day = java.time.temporal.ChronoUnit.DAYS.between(today, min.toLocalDate()).toInt()
+            hour = min.hour; minute = min.minute
         }
     }
-
-    if (pickDate) {
-        // Days before today cannot be selected at all.
-        val todayUtc = java.time.LocalDate.now().atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
-        val dateState = rememberDatePickerState(
-            initialSelectedDateMillis = todayUtc,
-            selectableDates = object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis >= todayUtc
-                override fun isSelectableYear(year: Int) = year >= java.time.LocalDate.now().year
-            },
-        )
-        DatePickerDialog(
-            onDismissRequest = { pickDate = false },
-            confirmButton = {
-                TextButton(onClick = { pickedDay = dateState.selectedDateMillis; pickDate = false }) {
-                    Text(stringResource(R.string.common_continue), color = colors.accent)
-                }
-            },
-            dismissButton = { TextButton(onClick = { pickDate = false }) { Text(stringResource(R.string.common_cancel)) } },
-        ) { DatePicker(state = dateState) }
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    val todayLabel = stringResource(R.string.schedule_wheel_today)
+    val dayFmt = remember(locale) { java.time.format.DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, "EEEdMMM"), locale) }
+    val yearFmt = remember(locale) { java.time.format.DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMMyyyy"), locale) }
+    val shortFmt = remember(locale) { java.time.format.DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMM"), locale) }
+    val dayLabel: (Int) -> String = { d ->
+        val date = today.plusDays(d.toLong())
+        when {
+            d == 0 -> todayLabel
+            date.year == today.year -> date.format(dayFmt)
+            else -> date.format(yearFmt)
+        }
     }
-    pickedDay?.let { dayUtcMillis ->
-        val timeState = rememberTimePickerState(initialHour = (now.hour + 1) % 24, initialMinute = 0, is24Hour = true)
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { pickedDay = null; pastError = false },
-            containerColor = colors.bgSecondary,
-            title = { Text(stringResource(R.string.schedule_pick_time), color = colors.textPrimary) },
-            text = {
-                Column {
-                    TimePicker(state = timeState)
-                    if (pastError) Text(stringResource(R.string.schedule_past_error), color = colors.danger, fontSize = 14.sp)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    // The date picker returns UTC midnight of the chosen day.
-                    val day = java.time.Instant.ofEpochMilli(dayUtcMillis).atZone(ZoneId.of("UTC")).toLocalDate()
-                    val at = LocalDateTime.of(day, java.time.LocalTime.of(timeState.hour, timeState.minute))
-                        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                    if (at < earliest()) {
-                        pastError = true
-                    } else {
-                        pickedDay = null; pastError = false
-                        onPick(at)
-                    }
-                }) { Text(stringResource(R.string.schedule_confirm), color = colors.accent) }
-            },
-            dismissButton = { TextButton(onClick = { pickedDay = null; pastError = false }) { Text(stringResource(R.string.common_cancel)) } },
-        )
+    val at = maxOf(chosen, earliestSlot())
+    val time = "%02d:%02d".format(at.hour, at.minute)
+    val button = when {
+        at.toLocalDate() == today -> stringResource(R.string.schedule_send_today, time)
+        at.year == today.year -> stringResource(R.string.schedule_send_on, at.format(shortFmt), time)
+        else -> stringResource(R.string.schedule_send_on, at.format(yearFmt), time)
+    }
+    com.alphamessenger.ui.components.AlphaSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            Text(
+                stringResource(R.string.schedule_title), color = colors.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 4.dp),
+            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                WheelPicker(
+                    count = SCHEDULE_DAYS + 1, value = day, onValue = { day = it }, label = dayLabel,
+                    color = colors.textPrimary, modifier = Modifier.weight(0.5f), align = TextAlign.End,
+                )
+                WheelPicker(
+                    count = 24, value = hour, onValue = { hour = it }, label = { "%02d".format(it) },
+                    color = colors.textPrimary, modifier = Modifier.weight(0.2f), wrap = true,
+                )
+                WheelPicker(
+                    count = 60, value = minute, onValue = { minute = it }, label = { "%02d".format(it) },
+                    color = colors.textPrimary, modifier = Modifier.weight(0.3f), wrap = true, align = TextAlign.Start,
+                )
+            }
+            Box(
+                Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth().height(48.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(colors.accent)
+                    .clickable { onPick(at.atZone(zone).toInstant().toEpochMilli()) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(button, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
     }
 }
 

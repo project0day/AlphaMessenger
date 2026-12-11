@@ -31,6 +31,8 @@ data class AssistantProfile(
     val eachOwn: Boolean = false,
     /** It keeps facts about the user from one conversation to the next. */
     val memory: Boolean = false,
+    /** How hard the model thinks before it answers; AUTO leaves it to the service. */
+    val thinking: AssistantThinking = AssistantThinking.AUTO,
 ) {
     val chatId: String get() = CHAT_PREFIX + id
     val isCouncil: Boolean get() = members.isNotEmpty()
@@ -40,6 +42,9 @@ data class AssistantProfile(
         const val CHAT_PREFIX = "assistant:"
     }
 }
+
+/** The reasoning level asked of the model. New values go at the end: stored by name. */
+enum class AssistantThinking { AUTO, OFF, LOW, MEDIUM, HIGH }
 
 /** What a profile may do. Everything but SHARE starts off. */
 enum class AssistantPerm { SHARE, CONNECTION, WEB, THEMES }
@@ -60,6 +65,7 @@ object AssistantStore {
     private const val K_JOURNAL = "journal"
     private const val K_APPLIED = "applied"
     const val MEMORY_MAX = 60
+    private const val SUMMARIES_MAX = 8
     private const val JOURNAL_MAX = 300
     private const val JOURNAL_DAYS = 30L
 
@@ -197,6 +203,9 @@ object AssistantStore {
     /** One web-search API key for every assistant; empty = the keyless search. */
     fun searchKey(): String = prefs?.getString("search_key", null).orEmpty()
 
+    /** The search keys and addresses in the order they are tried. */
+    fun searchSources(): List<String> = searchKey().split(Regex("""[\s,]+""")).filter { it.isNotBlank() }.distinct()
+
     fun setSearchKey(key: String) {
         prefs?.edit()?.apply { if (key.isBlank()) remove("search_key") else putString("search_key", key.trim()) }?.apply()
     }
@@ -213,6 +222,33 @@ object AssistantStore {
             (p.perms - before.perms).forEach { log(p.name, JournalEntry.Kind.PERM, "on:${it.name}", "") }
             (before.perms - p.perms).forEach { log(p.name, JournalEntry.Kind.PERM, "off:${it.name}", "") }
         }
+    }
+
+    /** A setting changed from the chat: the profile keeps its place in the list. */
+    fun tune(id: String, change: (AssistantProfile) -> AssistantProfile) {
+        val before = profile(id) ?: return
+        val p = change(before)
+        val list = _profiles.value.map { if (it.id == id) p else it }
+        prefs?.edit()?.putString(K_PROFILES, JSONArray(list.map { it.toJson() }).toString())?.apply()
+        _profiles.value = list
+        (p.perms - before.perms).forEach { log(p.name, JournalEntry.Kind.PERM, "on:${it.name}", "") }
+        (before.perms - p.perms).forEach { log(p.name, JournalEntry.Kind.PERM, "off:${it.name}", "") }
+    }
+
+    /** A conversation's older part told in short; [lastId] is the newest message it covers. */
+    data class Summary(val lastId: String, val text: String)
+
+    /** The summaries kept for a chat's conversations (a chat can hold several conversations). */
+    fun summaries(chatId: String): List<Summary> = runCatching {
+        val a = JSONArray(prefs?.getString("sum:$chatId", null) ?: return emptyList())
+        (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { Summary(it.optString("l"), it.optString("t")) } }
+            .filter { it.lastId.isNotBlank() && it.text.isNotBlank() }
+    }.getOrDefault(emptyList())
+
+    /** Keeps [s] in place of the summary it continues ([replaces]), newest first, a few per chat. */
+    fun putSummary(chatId: String, s: Summary, replaces: String?) {
+        val next = (listOf(s) + summaries(chatId).filterNot { it.lastId == replaces || it.lastId == s.lastId }).take(SUMMARIES_MAX)
+        prefs?.edit()?.putString("sum:$chatId", JSONArray(next.map { JSONObject().put("l", it.lastId).put("t", it.text) }).toString())?.apply()
     }
 
     fun delete(id: String) {
@@ -261,6 +297,7 @@ object AssistantStore {
         .put("perms", JSONArray(perms.map { it.name }))
         .put("image", imageModel).put("tts", ttsModel).put("voice", ttsVoice).put("video", videoModel)
         .put("members", JSONArray(members)).put("each", eachOwn).put("mem", memory)
+        .put("think", thinking.name)
 
     private fun profileOf(o: JSONObject): AssistantProfile? {
         val id = o.optString("id").takeIf { it.isNotBlank() } ?: return null
@@ -275,6 +312,7 @@ object AssistantStore {
             members = o.optJSONArray("members")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
             eachOwn = o.optBoolean("each"),
             memory = o.optBoolean("mem"),
+            thinking = runCatching { AssistantThinking.valueOf(o.optString("think")) }.getOrDefault(AssistantThinking.AUTO),
         )
     }
 }

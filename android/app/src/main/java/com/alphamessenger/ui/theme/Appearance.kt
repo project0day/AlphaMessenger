@@ -277,6 +277,9 @@ const val BUBBLE_RADIUS_DEFAULT = 18f
 const val BUBBLE_RADIUS_MIN = 4f
 const val BUBBLE_RADIUS_MAX = 24f
 
+/** Bubble tails at the bottom of a run's newest message (avatars ride the run's bottom). */
+val LocalBubbleTailBottom = staticCompositionLocalOf { false }
+
 /**
  * The currently selected chat wallpaper. Read it where the chat surface
  * is rendered so the background updates instantly when the user picks a
@@ -303,6 +306,7 @@ fun ProvideAppearance(
     messageFontScale: Float,
     chatWallpaper: ChatWallpaper,
     bubbleRadius: Float = BUBBLE_RADIUS_DEFAULT,
+    bubbleTailBottom: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     // The photo background is decoded while the app starts, before any chat opens.
@@ -313,6 +317,7 @@ fun ProvideAppearance(
     CompositionLocalProvider(
         LocalMessageFontScale provides messageFontScale,
         LocalBubbleRadius provides bubbleRadius.dp,
+        LocalBubbleTailBottom provides bubbleTailBottom,
         LocalChatWallpaper provides chatWallpaper,
         content = content,
     )

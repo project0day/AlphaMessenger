@@ -39,6 +39,8 @@ fun PagerLayer(
     /** The only item that auto-plays: the one the viewer was opened from. */
     autoPlayId: String? = null,
     onPlayerChanged: (ExoPlayer?) -> Unit = {},
+    /** "Open" on a file's page: the system app that handles it. */
+    onOpenDocument: ((MediaItem) -> Unit)? = null,
     /**
      * Page wrapper: the coordinator uses it to insert the frame-display layer,
      * which the pager and the renderers know nothing about.
@@ -64,6 +66,7 @@ fun PagerLayer(
                 fillScreen = fillScreen,
                 showPlayButton = showPlayButton,
                 onPlayerChanged = onPlayerChanged,
+                onOpenDocument = onOpenDocument,
             )
         }
     }
@@ -80,6 +83,7 @@ private fun MediaPage(
     fillScreen: Boolean,
     showPlayButton: Boolean,
     onPlayerChanged: (ExoPlayer?) -> Unit,
+    onOpenDocument: ((MediaItem) -> Unit)?,
 ) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when (item.kind) {
@@ -95,7 +99,7 @@ private fun MediaPage(
                 onPlayerChanged = onPlayerChanged,
             )
             MediaItem.Kind.LOCATION -> LocationRenderer(item)
-            MediaItem.Kind.DOCUMENT -> Text(stringResource(R.string.media_document), color = Color.White)
+            MediaItem.Kind.DOCUMENT -> DocumentRenderer(item, onOpenDocument)
         }
     }
 }

@@ -61,6 +61,8 @@ class ChatOverlays {
     var opensWhereLeft = false
     /** The message whose history date the floating date covers (that date hides). */
     var stuckDateId by mutableStateOf<String?>(null)
+    /** Messages a quote tap left from: the down button walks back through them before the bottom. */
+    val returnStack = ArrayList<String>()
     /** A picked place, waiting for "send". */
     var pendingLocation by mutableStateOf<LocationData?>(null)
     /** A channel post's author card (the channel speaks, not a person). */

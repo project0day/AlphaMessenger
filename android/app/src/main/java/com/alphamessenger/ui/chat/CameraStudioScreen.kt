@@ -122,15 +122,26 @@ fun CameraStudioScreen(
     var recordSeconds by remember { mutableIntStateOf(0) }
     var mode by remember { mutableStateOf(StudioMode.PHOTO) }
 
+    // What the screen shows is what the shot gets: the whole frame, never cropped to the screen's shape,
+    // and the preview, the photo and the video all in one aspect (4:3 for photos, 16:9 in video mode).
     val previewView = remember {
-        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
+        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
     }
-    val imageCapture = remember {
-        ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+    val ratio = if (mode == StudioMode.VIDEO) androidx.camera.core.AspectRatio.RATIO_16_9 else androidx.camera.core.AspectRatio.RATIO_4_3
+    val resolution = remember(ratio) {
+        androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+            .setAspectRatioStrategy(
+                if (ratio == androidx.camera.core.AspectRatio.RATIO_16_9) androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+                else androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
+            ).build()
     }
-    val videoCapture = remember {
+    val imageCapture = remember(ratio) {
+        ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setResolutionSelector(resolution).build()
+    }
+    val videoCapture = remember(ratio) {
         val recorder = Recorder.Builder()
             .setQualitySelector(QualitySelector.from(Quality.HD))
+            .setAspectRatio(ratio)
             .build()
         VideoCapture.withOutput(recorder)
     }
@@ -159,10 +170,10 @@ fun CameraStudioScreen(
         context, Manifest.permission.RECORD_AUDIO,
     ) == PackageManager.PERMISSION_GRANTED
 
-    // (Re)bind the camera whenever the lens flips. Flash mode is applied live.
-    LaunchedEffect(lensFacing) {
+    // (Re)bind the camera whenever the lens flips or the aspect changes. Flash mode is applied live.
+    LaunchedEffect(lensFacing, ratio) {
         val provider = context.awaitCameraProvider()
-        val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+        val preview = Preview.Builder().setResolutionSelector(resolution).build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
         val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
         runCatching {
             provider.unbindAll()
@@ -170,7 +181,7 @@ fun CameraStudioScreen(
             zoom = 0f
         }
     }
-    LaunchedEffect(flashOn) {
+    LaunchedEffect(flashOn, imageCapture) {
         imageCapture.flashMode = if (flashOn) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
     }
     // Recording timer.

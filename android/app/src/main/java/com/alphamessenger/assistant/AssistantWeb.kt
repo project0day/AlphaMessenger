@@ -27,6 +27,7 @@ object AssistantWeb {
     data class Found(val hits: List<Hit>, val limited: Boolean, val why: String = "")
 
     private const val DDG_PAUSE_MS = 3 * 60_000L
+    private const val SPENT_PAUSE_MS = 6 * 60 * 60_000L
     private const val DDG_GAP_MS = 1_500L
     private const val CACHE_MS = 10 * 60_000L
     @Volatile private var ddgLast = 0L
@@ -54,7 +55,7 @@ object AssistantWeb {
             runCatching { keyed(q, source) }
                 .onSuccess { hits -> hits.forEach { viaKey.putIfAbsent(it.url.trimEnd('/'), it) } }
                 .onFailure {
-                    if (it is Refused) sourcePause[source] = System.currentTimeMillis() + DDG_PAUSE_MS
+                    if (it is Refused) sourcePause[source] = System.currentTimeMillis() + it.pauseMs
                     refusals += "$label " + (it.message ?: it.javaClass.simpleName)
                 }
         }
@@ -65,7 +66,7 @@ object AssistantWeb {
             runCatching { run(q) }
                 .onSuccess { hits -> hits.forEach { viaKey.putIfAbsent(it.url.trimEnd('/'), it) } }
                 .onFailure {
-                    if (it is Refused) sourcePause[name] = System.currentTimeMillis() + DDG_PAUSE_MS
+                    if (it is Refused) sourcePause[name] = System.currentTimeMillis() + it.pauseMs
                     refusals += sourceLabel(name) + " " + (it.message ?: it.javaClass.simpleName)
                 }
         }
@@ -170,13 +171,18 @@ object AssistantWeb {
         if (text.isBlank()) null else (o.optString("title").let { if (it.isBlank()) "" else "$it\n\n" } + text).take(MAX_PAGE_CHARS)
     }.getOrNull()
 
-    /** A search source said "no" (403/429): left alone for a few minutes. */
-    private class Refused(code: Int) : java.io.IOException("refused $code")
+    /** A search source said "no": left alone for [pauseMs], the next one answers meanwhile. */
+    private class Refused(code: Int, val pauseMs: Long) : java.io.IOException("refused $code")
 
     private val sourcePause = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /** The source is resting after its key was refused or ran out of its plan. */
+    fun spent(source: String): Boolean = System.currentTimeMillis() < (sourcePause[source] ?: 0L)
+
     private fun check(code: Int) {
-        if (code == 403 || code == 429) throw Refused(code)
+        if (code == 403 || code == 429) throw Refused(code, DDG_PAUSE_MS)
+        // Bad key (401) or a plan's limit reached (Tavily 432/433): no use asking again soon.
+        if (code == 401 || code == 432 || code == 433) throw Refused(code, SPENT_PAUSE_MS)
         if (code !in 200..299) throw java.io.IOException("http $code")
     }
 

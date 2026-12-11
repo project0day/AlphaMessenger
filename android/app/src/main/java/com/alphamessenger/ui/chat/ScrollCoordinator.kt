@@ -105,6 +105,12 @@ object ScrollCoordinator {
                 // one (album, video) stalls the glide for a moment. Far away: jump to
                 // a few messages short of the target, then glide the rest.
                 val target = intent.index.coerceAtLeast(0)
+                // Already wholly in sight between the header and the composer: it is only highlighted.
+                val seen = listState.layoutInfo.let { info ->
+                    val view = info.viewportEndOffset - info.viewportStartOffset - info.beforeContentPadding - info.afterContentPadding
+                    info.visibleItemsInfo.firstOrNull { it.index == target }?.let { it.offset >= 0 && it.offset + it.size <= view } == true
+                }
+                if (seen) return
                 val from = listState.firstVisibleItemIndex
                 if (kotlin.math.abs(from - target) > GLIDE_ITEMS) {
                     val near = if (from > target) target + GLIDE_ITEMS else (target - GLIDE_ITEMS).coerceAtLeast(0)

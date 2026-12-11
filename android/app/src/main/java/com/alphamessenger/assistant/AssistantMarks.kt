@@ -13,9 +13,11 @@ object AssistantMarks {
     val ERROR: String = Char(2) + "AIE" + Char(2)
     val RELAYS: String = Char(2) + "AIR" + Char(2)
 
-    fun reply(answer: String, thinking: String, seconds: Int, agent: String = ""): String =
-        if (thinking.isBlank() && agent.isBlank()) answer
-        else answer + THINK + JSONObject().put("t", thinking).put("s", seconds).put("a", agent).toString()
+    fun reply(answer: String, thinking: String, seconds: Int, agent: String = "", usage: TokenUsage? = null): String =
+        if (thinking.isBlank() && agent.isBlank() && usage == null) answer
+        else answer + THINK + JSONObject().put("t", thinking).put("s", seconds).put("a", agent).apply {
+            usage?.let { put("ui", it.input).put("uo", it.output).put("ur", it.reasoning) }
+        }.toString()
 
     fun error(e: AssistantError): String = ERROR + e.toJson().toString()
 
@@ -32,15 +34,18 @@ object AssistantMarks {
         else -> body.substringBefore(THINK)
     }
 
-    /** Reasoning, seconds and the council member who wrote the reply. */
-    data class Meta(val thinking: String, val seconds: Int, val agent: String)
+    /** Reasoning, seconds, the council member who wrote the reply, and what it cost. */
+    data class Meta(val thinking: String, val seconds: Int, val agent: String, val usage: TokenUsage? = null) {
+        val hasThinkingRow: Boolean get() = thinking.isNotBlank() || agent.isNotBlank()
+    }
 
     fun metaOf(body: String): Meta? {
         val i = body.indexOf(THINK).takeIf { it >= 0 } ?: return null
         return runCatching {
             val o = JSONObject(body.substring(i + THINK.length))
-            Meta(o.optString("t"), o.optInt("s"), o.optString("a"))
-        }.getOrNull()?.takeIf { it.thinking.isNotBlank() || it.agent.isNotBlank() }
+            val usage = TokenUsage(o.optInt("ui"), o.optInt("uo"), o.optInt("ur")).takeIf { !it.isEmpty }
+            Meta(o.optString("t"), o.optInt("s"), o.optString("a"), usage)
+        }.getOrNull()?.takeIf { it.hasThinkingRow || it.usage != null }
     }
 
     fun errorOf(body: String): AssistantError? =

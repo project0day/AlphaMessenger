@@ -103,9 +103,62 @@ fun AssistantSettingsScreen(
             OptionDivider()
             OptionRow(title = stringResource(R.string.assistant_journal), subtitle = stringResource(R.string.assistant_journal_hint), icon = AlphaIcons.Outlined.History, onClick = onJournal)
         }
+        SearchSources()
         OptionNote(stringResource(R.string.assistant_privacy_note))
         AssistantTransferGroup(repository)
     }
+}
+
+/** Search keys and addresses, one list for every assistant; a spent one hands over to the next. */
+@Composable
+private fun SearchSources() {
+    val cs = AlphaTheme.colorScheme
+    var sources by remember { mutableStateOf(AssistantStore.searchSources()) }
+    var draft by remember { mutableStateOf("") }
+    fun store(list: List<String>) { AssistantStore.setSearchKey(list.joinToString("\n")); sources = AssistantStore.searchSources() }
+    OptionSection(stringResource(R.string.assistant_search_title))
+    OptionGroup {
+        sources.forEachIndexed { i, s ->
+            if (i > 0) OptionDivider()
+            OptionRow(
+                title = maskedSource(s),
+                subtitle = listOfNotNull(
+                    sourceKind(s),
+                    if (AssistantWeb.spent(s)) stringResource(R.string.assistant_search_spent) else null,
+                ).joinToString(" · "),
+                icon = if (s.startsWith("https://")) AlphaIcons.Outlined.Language else AlphaIcons.Outlined.Key,
+                trailing = {
+                    androidx.compose.material3.IconButton(onClick = { store(sources - s) }) {
+                        androidx.compose.material3.Icon(AlphaIcons.Outlined.DeleteOutline, stringResource(R.string.common_delete), tint = cs.textMuted)
+                    }
+                },
+            )
+        }
+        if (sources.isNotEmpty()) OptionDivider()
+        Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.layout.Box(Modifier.weight(1f)) {
+                Field(draft, { draft = it.trim() }, stringResource(R.string.assistant_search_add), "tvly-…", secret = !draft.startsWith("https://"))
+            }
+            Text(
+                stringResource(R.string.common_add),
+                color = if (draft.isNotBlank()) cs.accent else cs.textMuted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = draft.isNotBlank()) { store(sources + draft); draft = "" }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+            )
+        }
+    }
+    OptionNote(stringResource(R.string.assistant_search_note))
+}
+
+/** Never the whole key on screen: its kind and last characters. */
+private fun maskedSource(s: String): String =
+    if (s.startsWith("https://")) s.removePrefix("https://").trimEnd('/') else s.take(5) + "…" + s.takeLast(4)
+
+private fun sourceKind(s: String): String = when {
+    s.startsWith("https://") -> "SearXNG"
+    s.startsWith("tvly-") -> "Tavily"
+    else -> "Brave Search"
 }
 
 private fun hostOf(endpoint: String): String =
@@ -131,7 +184,6 @@ fun AssistantProfileScreen(
     var key by rememberSaveable { mutableStateOf(existing?.let { AssistantStore.apiKey(it.id) } ?: "") }
     var model by rememberSaveable { mutableStateOf(existing?.model ?: "") }
     var system by rememberSaveable { mutableStateOf(existing?.systemPrompt ?: "") }
-    var searchKey by rememberSaveable { mutableStateOf(AssistantStore.searchKey()) }
     var stt by rememberSaveable { mutableStateOf(existing?.sttModel ?: "") }
     var perms by remember { mutableStateOf(existing?.perms ?: setOf(AssistantPerm.SHARE)) }
     var imageModel by rememberSaveable { mutableStateOf(existing?.imageModel ?: "") }
@@ -142,6 +194,7 @@ fun AssistantProfileScreen(
     var members by remember { mutableStateOf(existing?.members ?: emptyList()) }
     var eachOwn by rememberSaveable { mutableStateOf(existing?.eachOwn ?: false) }
     var memoryOn by rememberSaveable { mutableStateOf(existing?.memory ?: false) }
+    var thinking by rememberSaveable { mutableStateOf(existing?.thinking ?: AssistantThinking.AUTO) }
     val memory by AssistantStore.memory.collectAsState()
     var clearingMemory by remember { mutableStateOf(false) }
     val allProfiles by AssistantStore.profiles.collectAsState()
@@ -155,6 +208,7 @@ fun AssistantProfileScreen(
         id, name.trim(), endpoint.trim(), model.trim(), system.trim(), stt.trim(), perms,
         imageModel = imageModel.trim(), ttsModel = ttsModel.trim(), ttsVoice = ttsVoice.trim().ifBlank { "alloy" }, videoModel = videoModel.trim(),
         members = if (council) members else emptyList(), eachOwn = eachOwn, memory = memoryOn,
+        thinking = if (council) AssistantThinking.AUTO else thinking,
     )
 
     OptionScreen(
@@ -254,6 +308,23 @@ fun AssistantProfileScreen(
             }
         }
 
+        if (!council) {
+            OptionSection(stringResource(R.string.assistant_thinking))
+            OptionGroup {
+                listOf(
+                    Triple(AssistantThinking.AUTO, R.string.assistant_think_auto, R.string.assistant_think_auto_hint),
+                    Triple(AssistantThinking.OFF, R.string.assistant_think_off, R.string.assistant_think_off_hint),
+                    Triple(AssistantThinking.LOW, R.string.assistant_think_low, null),
+                    Triple(AssistantThinking.MEDIUM, R.string.assistant_think_medium, null),
+                    Triple(AssistantThinking.HIGH, R.string.assistant_think_high, R.string.assistant_think_high_hint),
+                ).forEachIndexed { i, (level, title, hint) ->
+                    if (i > 0) OptionDivider()
+                    com.alphamessenger.ui.components.OptionChoiceRow(stringResource(title), hint?.let { stringResource(it) }, thinking == level) { thinking = level }
+                }
+            }
+            OptionNote(stringResource(R.string.assistant_thinking_note))
+        }
+
         OptionSection(stringResource(R.string.assistant_skills))
         OptionGroup {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -281,14 +352,6 @@ fun AssistantProfileScreen(
                 stringResource(R.string.assistant_perm_web), stringResource(R.string.assistant_perm_web_hint),
                 AssistantPerm.WEB in perms, { perms = if (it) perms + AssistantPerm.WEB else perms - AssistantPerm.WEB },
             )
-            if (AssistantPerm.WEB in perms) {
-                Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) {
-                    Field(searchKey, { searchKey = it }, stringResource(R.string.assistant_search_key), "https://…\ntvly-…",
-                        secret = searchKey.lines().any { it.isNotBlank() && !it.trim().startsWith("https://") },
-                        singleLine = false)
-                    Text(stringResource(R.string.assistant_search_key_hint), color = cs.textMuted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 6.dp))
-                }
-            }
             OptionDivider()
             OptionSwitchRow(
                 stringResource(R.string.assistant_perm_themes), stringResource(R.string.assistant_perm_themes_hint),
@@ -354,7 +417,6 @@ fun AssistantProfileScreen(
                     }
                     val p = current().let { if (it.name.isBlank()) it.copy(name = ctx.getString(if (council) R.string.assistant_council else R.string.assistant_title)) else it }
                     AssistantStore.save(p, key.trim())
-                    if (!council) AssistantStore.setSearchKey(searchKey)
                     scope.launch {
                         runCatching { repository.ensureAssistantChat(p.id, p.name) }
                         onOpenChat(p.chatId)

@@ -15,7 +15,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -148,8 +158,10 @@ fun assistantRows(newestFirst: List<MessageUi>, live: AssistantEngine.Live?, now
             }
         }
     }
+    // The newest answer can be written again, unless one is on its way or the user spoke after it.
+    var newestOpen = live == null
     for (m in newestFirst) {
-        if (m.isOutgoing) { out += m; continue }
+        if (m.isOutgoing) { newestOpen = false; out += m; continue }
         if (m.isMedia) {
             if (m.mediaType == "image" && m.localMediaPath != null) {
                 out += MessageUi(id = m.id + WALLPAPER_SUFFIX, text = m.localMediaPath, timestamp = m.timestamp, isOutgoing = false)
@@ -162,8 +174,17 @@ fun assistantRows(newestFirst: List<MessageUi>, live: AssistantEngine.Live?, now
         val plan = AssistantMarks.relaysOf(m.text)
         if (plan != null) { out += m.copy(text = "", assistantRelays = plan); continue }
         val meta = AssistantMarks.metaOf(m.text)
-        out += m.copy(text = AssistantMarks.answerOf(m.text))
-        if (meta != null) {
+        val answer = AssistantMarks.answerOf(m.text)
+        val newest = newestOpen && answer.isNotBlank()
+        if (answer.isNotBlank()) newestOpen = false
+        if (newest || meta?.usage != null) {
+            out += MessageUi(
+                id = m.id + FOOTER_SUFFIX, text = "", timestamp = m.timestamp, isOutgoing = false,
+                assistantFooter = com.alphamessenger.ui.chat.AssistantFooterUi(m.id, answer, meta?.usage, newest),
+            )
+        }
+        out += m.copy(text = answer)
+        if (meta != null && meta.hasThinkingRow) {
             out += MessageUi(
                 id = m.id + THINK_SUFFIX, text = "", timestamp = m.timestamp, isOutgoing = false,
                 assistantThinking = AssistantThinkingUi(meta.thinking, meta.seconds, agent = meta.agent),
@@ -175,6 +196,7 @@ fun assistantRows(newestFirst: List<MessageUi>, live: AssistantEngine.Live?, now
 
 const val LIVE_GEN = "assistant-live-gen:"
 private const val THINK_SUFFIX = "#think"
+private const val FOOTER_SUFFIX = "#foot"
 private const val WALLPAPER_SUFFIX = "#wallpaper"
 
 /**
@@ -314,27 +336,31 @@ fun liveGenOf(id: String): GenKind? = id.takeIf { it.startsWith(LIVE_GEN) }?.let
 /** The picture's file, if [id] is its "Set as wallpaper" row. */
 fun wallpaperRowPath(m: MessageUi): String? = m.text.takeIf { m.id.endsWith(WALLPAPER_SUFFIX) && it.isNotBlank() }
 
-/** "Thought for N s": open while the model thinks, folded after; a tap toggles it. */
+/**
+ * The model's reasoning, open to the side of the chat rather than in a box: while it thinks,
+ * a few lines that scroll up and fade at both edges; after, one line "Thought for N s" a tap unfolds.
+ */
 @Composable
 fun AssistantThinkingRow(t: AssistantThinkingUi, colors: AlphaColorScheme) {
-    var open by rememberSaveable(t.live) { mutableStateOf(t.live) }
+    var open by rememberSaveable(t.live) { mutableStateOf(false) }
     val onlyName = !t.live && t.text.isBlank() && t.agent.isNotBlank()
+    val hasText = t.text.isNotBlank()
     Column(
         Modifier
-            .padding(start = 12.dp, end = 56.dp, top = 4.dp, bottom = 2.dp)
-            .widthIn(max = 420.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.bgSecondary.copy(alpha = 0.92f))
-            .border(1.dp, colors.alphaBorder, RoundedCornerShape(14.dp))
-            .clickable(enabled = t.text.isNotBlank()) { open = !open }
-            .animateContentSize()
-            .padding(horizontal = 11.dp, vertical = 8.dp),
+            .padding(start = 14.dp, end = 48.dp, top = 6.dp, bottom = 4.dp)
+            .widthIn(max = 440.dp)
+            .animateContentSize(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (t.live) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp, color = colors.accent)
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = hasText && !t.live) { open = !open }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             if (t.agent.isNotBlank()) {
-                Text(t.agent, color = colors.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(t.agent, color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
             if (!onlyName) {
                 val label = when {
@@ -342,24 +368,189 @@ fun AssistantThinkingRow(t: AssistantThinkingUi, colors: AlphaColorScheme) {
                     t.live -> stringResource(R.string.assistant_thinking_live, t.seconds)
                     else -> stringResource(R.string.assistant_thought, t.seconds.coerceAtLeast(1))
                 }
-                Text(label, color = colors.textSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    label, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    style = if (t.live) androidx.compose.ui.text.TextStyle(brush = shimmer(colors)) else androidx.compose.ui.text.TextStyle(color = colors.textSecondary),
+                )
             }
-            if (t.text.isNotBlank()) {
-                Text("›", color = colors.textMuted, fontSize = 14.sp, modifier = Modifier.rotate(if (open) 90f else 0f))
+            if (hasText && !t.live) {
+                Text("›", color = colors.textMuted, fontSize = 15.sp, modifier = Modifier.rotate(if (open) 90f else 0f))
             }
         }
-        if (open && t.text.isNotBlank()) {
+        if (hasText && (t.live || open)) {
             Row {
-                Box(Modifier.padding(end = 9.dp).size(width = 2.dp, height = 12.dp).background(colors.alphaBorder))
-                SelectionContainer {
-                    Text(
-                        t.text.trim().takeLast(if (t.live) 1500 else 20_000),
-                        color = colors.textMuted, fontSize = 12.5.sp, lineHeight = 17.sp,
-                    )
+                if (t.live) {
+                    // The newest lines only: the text rests on the bottom edge and leaves over the top.
+                    Box(
+                        Modifier.weight(1f).heightIn(max = LIVE_LINES_HEIGHT).clipToBounds()
+                            .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                val edge = 18.dp.toPx().coerceAtMost(size.height / 3)
+                                drawRect(Brush.verticalGradient(0f to Color.Transparent, edge / size.height to Color.Black, 1f - edge / size.height to Color.Black, 1f to Color.Transparent), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+                            },
+                    ) {
+                        Box(Modifier.wrapContentHeight(Alignment.Bottom, unbounded = true)) {
+                            ReasoningLines(t.text.trim().takeLast(1500), colors)
+                        }
+                    }
+                } else {
+                    SelectionContainer(Modifier.weight(1f)) { ReasoningLines(t.text.trim().takeLast(20_000), colors) }
                 }
             }
         }
     }
+}
+
+/** Five lines of reasoning text while it is written. */
+private val LIVE_LINES_HEIGHT = 92.dp
+
+/** One stop on the reasoning's line: a run of same-kind tool steps, or a paragraph of thought. */
+private sealed interface ReasonItem {
+    /** [found]: for searches, what came back, each "count host host…". */
+    data class Steps(val mark: String, val parts: List<String>, val found: List<String> = emptyList()) : ReasonItem
+    data class Thought(val text: String) : ReasonItem
+}
+
+/** The engine writes each tool step as its own line starting with a mark; neighbours of one kind merge. */
+private fun reasonItems(text: String): List<ReasonItem> {
+    val out = ArrayList<ReasonItem>()
+    val prose = StringBuilder()
+    fun flush() { prose.toString().trim().takeIf { it.isNotEmpty() }?.let { out += ReasonItem.Thought(it) }; prose.clear() }
+    for (line in text.lines()) {
+        val mark = STEP_MARKS.firstOrNull { line.startsWith(it) }
+        if (mark == null) {
+            if (line.isBlank()) flush() else prose.append(line).append('\n')
+            continue
+        }
+        flush()
+        val part = line.removePrefix(mark).trim()
+        // A search's results join the search they answer.
+        val result = mark == FOUND_MARK
+        val group = if (result) SEARCH_MARK else mark
+        val last = out.lastOrNull()
+        out += if (last is ReasonItem.Steps && last.mark == group) {
+            out.removeAt(out.lastIndex)
+            if (result) last.copy(found = last.found + part) else last.copy(parts = last.parts + part)
+        } else if (result) ReasonItem.Steps(group, emptyList(), listOf(part)) else ReasonItem.Steps(group, listOf(part))
+    }
+    flush()
+    return out
+}
+
+private const val SEARCH_MARK = "🔎"
+private const val FOUND_MARK = "🔍"
+private val STEP_MARKS = listOf(SEARCH_MARK, FOUND_MARK, "🌐", "📄", "📡", "🧠", "🧹", "🎨", "🖼", "🧩", "🔊", "⚠")
+
+/** Thought and tool steps hung on one thin line, each with its own mark. */
+@Composable
+private fun ReasoningLines(text: String, colors: AlphaColorScheme) {
+    val items = reasonItems(text)
+    Column {
+        items.forEachIndexed { i, item ->
+            Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+                Column(Modifier.width(20.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.height(18.dp), contentAlignment = Alignment.Center) {
+                        when (item) {
+                            is ReasonItem.Steps -> androidx.compose.material3.Icon(stepIcon(item.mark), null, tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+                            is ReasonItem.Thought -> Box(Modifier.size(5.dp).clip(CircleShape).background(colors.textMuted))
+                        }
+                    }
+                    if (i < items.lastIndex) Box(Modifier.width(1.dp).weight(1f).background(colors.alphaBorder))
+                }
+                Box(Modifier.weight(1f).padding(start = 8.dp, bottom = if (i < items.lastIndex) 10.dp else 0.dp)) {
+                    when (item) {
+                        is ReasonItem.Steps -> StepLine(item, colors)
+                        is ReasonItem.Thought -> Text(item.text, color = colors.textMuted, fontSize = 13.sp, lineHeight = 18.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Searches as their queries; pages as their sites, each with a letter badge (no favicon is fetched). */
+@Composable
+private fun StepLine(s: ReasonItem.Steps, colors: AlphaColorScheme) {
+    val ellipsis = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+    when (s.mark) {
+        SEARCH_MARK -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (s.found.isNotEmpty()) {
+                val count = s.found.sumOf { it.substringBefore(' ').toIntOrNull() ?: 0 }
+                val hosts = s.found.flatMap { it.substringAfter(' ', "").split(' ') }.filter { it.isNotBlank() }.distinct()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(androidx.compose.ui.res.pluralStringResource(R.plurals.assistant_found_pages, count, count),
+                        color = colors.textSecondary, fontSize = 13.sp, maxLines = 1)
+                    SiteBadges(hosts, colors)
+                }
+            }
+            if (s.parts.isNotEmpty()) Text(
+                s.parts.joinToString(" · "), color = colors.textMuted, fontSize = 12.sp, lineHeight = 16.sp,
+                maxLines = if (s.found.isEmpty()) 2 else 1, overflow = ellipsis,
+            )
+        }
+        "📄", "🌐" -> {
+            val hosts = s.parts.map { runCatching { java.net.URI(it).host?.removePrefix("www.") }.getOrNull() ?: it }.distinct()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(
+                    if (s.mark == "📄") androidx.compose.ui.res.pluralStringResource(R.plurals.assistant_read_pages, s.parts.size, s.parts.size)
+                    else hosts.take(2).joinToString(", ") + if (hosts.size > 2) " +${hosts.size - 2}" else "",
+                    color = colors.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = ellipsis,
+                )
+                SiteBadges(hosts, colors)
+            }
+        }
+        else -> Text(
+            s.parts.joinToString(" · "), color = colors.textSecondary, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = ellipsis,
+        )
+    }
+}
+
+/** Overlapping round badges, one letter of each site; no icon is fetched from anywhere. */
+@Composable
+private fun SiteBadges(hosts: List<String>, colors: AlphaColorScheme) {
+    val badges = hosts.take(4)
+    if (badges.isEmpty()) return
+    Box(Modifier.size(width = (22 + 15 * (badges.size - 1)).dp, height = 22.dp)) {
+        badges.forEachIndexed { i, h ->
+            Box(
+                Modifier.padding(start = (15 * i).dp).size(22.dp).clip(CircleShape).background(siteColor(h)).border(1.5.dp, colors.bgPrimary, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) { Text(siteLetter(h), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+/** The site's own name, past "www." and "m.": kinogo.bz → K. */
+private fun siteLetter(host: String): String =
+    host.removePrefix("www.").removePrefix("m.").firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "•"
+
+/** One steady colour per site, so the same site looks the same in every answer. */
+private fun siteColor(host: String): Color {
+    val hue = (host.removePrefix("www.").hashCode().toLong() and 0xffffffffL) % 360
+    return Color.hsl(hue.toFloat(), 0.55f, 0.42f)
+}
+
+private fun stepIcon(mark: String): androidx.compose.ui.graphics.vector.ImageVector = when (mark) {
+    "🔎" -> com.alphamessenger.ui.icons.AlphaIcons.Outlined.Search
+    "🌐" -> com.alphamessenger.ui.icons.AlphaIcons.Outlined.Language
+    "📄" -> com.alphamessenger.ui.icons.AlphaIcons.Outlined.Description
+    "📡" -> com.alphamessenger.ui.icons.AlphaIcons.Outlined.WifiTethering
+    "🧠", "🧹" -> com.alphamessenger.ui.icons.AlphaIcons.Outlined.History
+    "🔊" -> com.alphamessenger.ui.icons.AlphaIcons.Outlined.VolumeUp
+    "⚠" -> com.alphamessenger.ui.icons.AlphaIcons.Outlined.WarningAmber
+    else -> com.alphamessenger.ui.icons.AlphaIcons.Outlined.Palette
+}
+
+/** A soft light that runs along the label while the model thinks. */
+@Composable
+private fun shimmer(colors: AlphaColorScheme): Brush {
+    val run = rememberInfiniteTransition(label = "shimmer")
+    val x by run.animateFloat(-300f, 900f, infiniteRepeatable(tween(1600, easing = LinearEasing)), label = "x")
+    return Brush.linearGradient(
+        listOf(colors.textMuted, colors.textPrimary, colors.textMuted),
+        start = Offset(x - 120f, 0f), end = Offset(x + 120f, 0f),
+    )
 }
 
 /**
@@ -604,6 +795,224 @@ private fun errorWords(e: AssistantError): Pair<String, String> = when (e.kind) 
         stringResource(if (e.detail == "voice") R.string.assistant_err_voice_text else R.string.assistant_err_media_text)
     AssistantError.Kind.NOT_SET_UP -> stringResource(R.string.assistant_err_setup) to stringResource(R.string.assistant_err_setup_text)
     AssistantError.Kind.BAD_ADDRESS -> stringResource(R.string.assistant_err_address) to stringResource(R.string.assistant_err_address_text)
+}
+
+/**
+ * The quiet line under an answer: Copy and, on the newest answer, Regenerate;
+ * then what the answer cost, as the service counted it.
+ */
+@Composable
+fun AssistantAnswerFooter(f: com.alphamessenger.ui.chat.AssistantFooterUi, colors: AlphaColorScheme, onRegenerate: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    Row(
+        Modifier.padding(start = 10.dp, top = 1.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (f.answer.isNotBlank()) FooterAction(com.alphamessenger.ui.icons.AlphaIcons.Outlined.ContentCopy, stringResource(R.string.common_copy), colors) {
+            clipboard.setText(androidx.compose.ui.text.AnnotatedString(f.answer))
+            android.widget.Toast.makeText(ctx, ctx.getString(R.string.common_copied_to_clipboard), android.widget.Toast.LENGTH_SHORT).show()
+        }
+        if (f.newest) FooterAction(com.alphamessenger.ui.icons.AlphaIcons.Outlined.Refresh, stringResource(R.string.assistant_regenerate), colors, onRegenerate)
+        f.usage?.let { u ->
+            Text(
+                usageText(u), color = colors.textMuted, fontSize = 11.5.sp,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FooterAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, colors: AlphaColorScheme, onClick: () -> Unit) {
+    Box(
+        Modifier.size(30.dp).clip(CircleShape).clickable(onClickLabel = label, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.material3.Icon(icon, label, tint = colors.textMuted, modifier = Modifier.size(16.dp))
+    }
+}
+
+/** "1.2K in · 340 out", with the reasoning share when the service names it. */
+@Composable
+private fun usageText(u: TokenUsage): String {
+    val base = stringResource(R.string.assistant_usage, tokens(u.input), tokens(u.output))
+    return if (u.reasoning > 0) base + " · " + stringResource(R.string.assistant_usage_reasoning, tokens(u.reasoning)) else base
+}
+
+private fun tokens(n: Int): String = when {
+    n >= 1_000_000 -> "%.1fM".format(n / 1_000_000f)
+    n >= 10_000 -> "${n / 1000}K"
+    n >= 1_000 -> "%.1fK".format(n / 1000f)
+    else -> n.toString()
+}
+
+/** Which chat has its assistant panel open: the button in the input row and the panel above it share it. */
+private object AssistantPanel {
+    var openFor by mutableStateOf<String?>(null)
+}
+
+/** In the input row of an assistant chat: opens the panel; shows how hard it thinks. */
+@Composable
+fun AssistantToolsButton(chatId: String, colors: AlphaColorScheme) {
+    val profiles by AssistantStore.profiles.collectAsState()
+    val p = profiles.firstOrNull { it.chatId == chatId } ?: return
+    val open = AssistantPanel.openFor == chatId
+    Row(
+        Modifier.padding(start = 4.dp).height(32.dp).clip(RoundedCornerShape(16.dp))
+            .background(colors.accent.copy(alpha = if (open) 0.26f else 0.14f))
+            .clickable(onClickLabel = stringResource(R.string.assistant_panel)) { AssistantPanel.openFor = if (open) null else chatId }
+            .padding(start = 10.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        androidx.compose.material3.Icon(com.alphamessenger.ui.icons.AlphaIcons.Outlined.AutoAwesome, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+        if (!p.isCouncil) Text(
+            stringResource(thinkingShort(p.thinking)), color = colors.accent,
+            fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+        )
+        androidx.compose.material3.Icon(
+            if (open) com.alphamessenger.ui.icons.AlphaIcons.Outlined.KeyboardArrowDown else com.alphamessenger.ui.icons.AlphaIcons.Outlined.KeyboardArrowUp,
+            null, tint = colors.accent, modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+/**
+ * Above the input of an assistant chat, while open: what it may do, changed in place.
+ * Only real settings of the profile; drawing and speaking need no switch, it does them when asked.
+ */
+@Composable
+fun AssistantToolsPanel(chatId: String, colors: AlphaColorScheme, onSettings: () -> Unit) {
+    val profiles by AssistantStore.profiles.collectAsState()
+    val p = profiles.firstOrNull { it.chatId == chatId }
+    val open = p != null && AssistantPanel.openFor == chatId
+    androidx.activity.compose.BackHandler(open) { AssistantPanel.openFor = null }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = open,
+        enter = androidx.compose.animation.expandVertically(expandFrom = Alignment.Bottom) + androidx.compose.animation.fadeIn(),
+        exit = androidx.compose.animation.shrinkVertically(shrinkTowards = Alignment.Bottom) + androidx.compose.animation.fadeOut(),
+    ) {
+        if (p == null) return@AnimatedVisibility
+        val shape = RoundedCornerShape(22.dp)
+        Column(
+            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 6.dp)
+                .clip(shape).background(colors.bgSecondary).border(1.dp, colors.alphaBorder, shape)
+                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp),
+        ) {
+            if (p.isCouncil) {
+                PanelLabel(stringResource(R.string.assistant_council_mode), colors)
+                Segments(
+                    listOf(stringResource(R.string.assistant_council_common_short), stringResource(R.string.assistant_council_each_short)),
+                    if (p.eachOwn) 1 else 0, colors,
+                ) { i -> AssistantStore.tune(p.id) { it.copy(eachOwn = i == 1) } }
+            } else {
+                PanelLabel(stringResource(R.string.assistant_thinking), colors)
+                Segments(AssistantThinking.entries.map { stringResource(thinkingShort(it)) }, p.thinking.ordinal, colors) { i ->
+                    val level = AssistantThinking.entries[i]
+                    AssistantStore.tune(p.id) { it.copy(thinking = level) }
+                    AssistantStore.log(p.name, JournalEntry.Kind.ACT, "thinking", level.name.lowercase())
+                }
+                Spacer(Modifier.height(6.dp))
+                PermSwitch(p, AssistantPerm.WEB, com.alphamessenger.ui.icons.AlphaIcons.Outlined.Language, R.string.assistant_perm_web, colors)
+                PanelSwitch(com.alphamessenger.ui.icons.AlphaIcons.Outlined.History, stringResource(R.string.assistant_memory_on), p.memory, colors) { on ->
+                    AssistantStore.tune(p.id) { it.copy(memory = on) }
+                }
+                PermSwitch(p, AssistantPerm.THEMES, com.alphamessenger.ui.icons.AlphaIcons.Outlined.Palette, R.string.assistant_perm_themes, colors)
+                PermSwitch(p, AssistantPerm.CONNECTION, com.alphamessenger.ui.icons.AlphaIcons.Outlined.WifiTethering, R.string.assistant_perm_connection, colors)
+                val skills = when {
+                    p.imageModel.isNotBlank() && p.ttsModel.isNotBlank() -> R.string.assistant_can_draw_speak
+                    p.imageModel.isNotBlank() -> R.string.assistant_can_draw
+                    p.ttsModel.isNotBlank() -> R.string.assistant_can_speak
+                    else -> null
+                }
+                if (skills != null) Text(
+                    stringResource(skills), color = colors.textMuted, fontSize = 12.5.sp, lineHeight = 17.sp,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                )
+            }
+            androidx.compose.material3.HorizontalDivider(Modifier.padding(top = 6.dp), thickness = 0.5.dp, color = colors.alphaBorder)
+            Row(
+                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable { AssistantPanel.openFor = null; onSettings() },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                androidx.compose.material3.Icon(com.alphamessenger.ui.icons.AlphaIcons.Outlined.Settings, null, tint = colors.textMuted, modifier = Modifier.size(20.dp))
+                Text(stringResource(R.string.assistant_settings_menu), color = colors.textPrimary, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
+                androidx.compose.material3.Icon(com.alphamessenger.ui.icons.AlphaIcons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelLabel(text: String, colors: AlphaColorScheme) {
+    Text(
+        text.uppercase(), color = colors.textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.4.sp, modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun Segments(labels: List<String>, selected: Int, colors: AlphaColorScheme, onPick: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.bgTertiary).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        labels.forEachIndexed { i, label ->
+            val on = i == selected
+            Box(
+                Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(9.dp))
+                    .background(if (on) colors.accent else Color.Transparent)
+                    .clickable { if (!on) onPick(i) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label, color = if (on) Color.White else colors.textSecondary,
+                    fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermSwitch(p: AssistantProfile, perm: AssistantPerm, icon: androidx.compose.ui.graphics.vector.ImageVector, title: Int, colors: AlphaColorScheme) {
+    PanelSwitch(icon, stringResource(title), perm in p.perms, colors) { on ->
+        AssistantStore.tune(p.id) { it.copy(perms = if (on) it.perms + perm else it.perms - perm) }
+    }
+}
+
+@Composable
+private fun PanelSwitch(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, on: Boolean, colors: AlphaColorScheme, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(46.dp)
+            .toggleable(value = on, role = androidx.compose.ui.semantics.Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        androidx.compose.material3.Icon(icon, null, tint = if (on) colors.accent else colors.textMuted, modifier = Modifier.size(20.dp))
+        Text(title, color = colors.textPrimary, fontSize = 14.5.sp, maxLines = 1, modifier = Modifier.weight(1f))
+        androidx.compose.material3.Switch(
+            checked = on, onCheckedChange = null,
+            colors = androidx.compose.material3.SwitchDefaults.colors(
+                checkedThumbColor = Color.White, checkedTrackColor = colors.accent,
+                uncheckedThumbColor = colors.textMuted, uncheckedTrackColor = colors.bgTertiary, uncheckedBorderColor = colors.alphaBorder,
+            ),
+        )
+    }
+}
+
+private fun thinkingShort(level: AssistantThinking): Int = when (level) {
+    AssistantThinking.AUTO -> R.string.assistant_think_auto_short
+    AssistantThinking.OFF -> R.string.assistant_think_off_short
+    AssistantThinking.LOW -> R.string.assistant_think_low
+    AssistantThinking.MEDIUM -> R.string.assistant_think_medium
+    AssistantThinking.HIGH -> R.string.assistant_think_high
 }
 
 /** "Stop" under the composer while an answer is coming. */

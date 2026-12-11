@@ -281,10 +281,11 @@ fun MessageLayout(
             val tail = hasTail(message)
             val plain = LocalPlainIncoming.current && !message.isOutgoing
             val bubbleRadius = com.alphamessenger.ui.theme.LocalBubbleRadius.current
-            val spotShape = remember(postWidth != null, message.isOutgoing, tail, plain, bubbleRadius) {
+            val tailBottom = com.alphamessenger.ui.theme.LocalBubbleTailBottom.current
+            val spotShape = remember(postWidth != null, message.isOutgoing, tail, plain, bubbleRadius, tailBottom) {
                 if (plain) androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
                 else if (postWidth != null) androidx.compose.foundation.shape.RoundedCornerShape(com.alphamessenger.ui.channel.CHANNEL_BUBBLE_RADIUS)
-                else bubbleShape(outgoing = message.isOutgoing, showTail = tail, radius = bubbleRadius)
+                else bubbleShape(outgoing = message.isOutgoing, showTail = tail, radius = bubbleRadius, tailBottom = tailBottom)
             }
             val boundsModifier = if (reportBounds != null)
                 Modifier.onGloballyPositioned { reportBounds(BubbleSpot(it.boundsInRoot(), spotShape)) } else Modifier
@@ -307,8 +308,8 @@ fun MessageLayout(
                 )
             } else Box(
                 modifier = Modifier.padding(
-                    start = if (!message.isOutgoing && message.isConsecutive && !plain) 7.dp else 0.dp,
-                    end = if (message.isOutgoing && message.isConsecutive) 7.dp else 0.dp,
+                    start = if (!message.isOutgoing && !tail && !plain) 7.dp else 0.dp,
+                    end = if (message.isOutgoing && !tail) 7.dp else 0.dp,
                 ).then(boundsModifier),
             ) {
                 content()

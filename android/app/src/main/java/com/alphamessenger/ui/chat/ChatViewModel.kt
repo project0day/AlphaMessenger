@@ -3822,6 +3822,7 @@ class ChatViewModel @Inject constructor(
                 val body = if (wasForwarded) buildForwardBody(newText) else newText
                 repository.sendEdit(currentChatId, messageId, body)
                 reloadMessages()
+                if (com.alphamessenger.assistant.isAssistantChat(currentChatId)) assistant.reanswer(currentChatId, messageId)
             } catch (e: MessengerException) {
                 _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_error_edit, e.message ?: ""))
             }

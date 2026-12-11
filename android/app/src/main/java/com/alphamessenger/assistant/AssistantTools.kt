@@ -368,6 +368,9 @@ object AssistantTools {
                     val q = a.optString("query").take(200)
                     run.step("🔎 $q")
                     val found = AssistantWeb.search(q)
+                    // What came back, for "Found N pages" and its site badges: the count, then the sites.
+                    if (found.hits.isNotEmpty()) run.step("🔍 ${found.hits.size} " +
+                        found.hits.mapNotNull { runCatching { java.net.URI(it.url).host?.removePrefix("www.") }.getOrNull() }.distinct().take(8).joinToString(" "))
                     AssistantStore.log(p.name, JournalEntry.Kind.WEB, "search", (q.take(80) + if (found.why.isNotEmpty()) " · " + found.why else "").take(120))
                     val list = found.hits.joinToString("\n\n") { "${it.title}\n${it.url}\n${it.snippet}" }
                     when {

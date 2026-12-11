@@ -2,6 +2,7 @@ package com.alphamessenger.ui.chat
 
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Density
@@ -26,12 +27,15 @@ class BubbleShape(
     private val cornerR: Dp = 18.dp,
     private val tailW: Dp = 7.dp,
     private val tailH: Dp = 14.dp,
+    /** The tail at the bottom corner, thin and pointed ([bottomTailPath]). */
+    private val tailBottom: Boolean = false,
 ) : Shape {
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
         density: Density,
     ): Outline {
+        if (tailBottom && showTail) return Outline.Generic(bottomTailPath(size, density))
         val path = Path()
         with(density) {
             val r = cornerR.toPx().coerceAtMost(size.height / 2f)
@@ -86,15 +90,51 @@ class BubbleShape(
     }
 
     /**
+     * The bottom tail: a thin curved spike whose lower edge runs on with the bubble's
+     * flat bottom. Drawn for the outgoing side; the incoming one is its mirror image.
+     */
+    private fun bottomTailPath(size: Size, density: Density): Path = with(density) {
+        val w = size.width
+        val h = size.height
+        val body = w - tailW.toPx()
+        val r = cornerR.toPx().coerceAtMost(h / 2f)
+        val path = Path().apply {
+            moveTo(w - 1.6.dp.toPx(), h)                         // the tip, on the bottom line
+            lineTo(r, h)
+            quadraticBezierTo(0f, h, 0f, h - r)
+            lineTo(0f, r)
+            quadraticBezierTo(0f, 0f, r, 0f)
+            lineTo(body - r, 0f)
+            quadraticBezierTo(body, 0f, body, r)
+            lineTo(body, h - BOTTOM_TAIL_RISE.toPx())
+            // The spike's inner edge: an arc of a narrow oval bending out to the tip.
+            arcTo(
+                androidx.compose.ui.geometry.Rect(body, h - 21.dp.toPx(), body + 13.dp.toPx(), h - 1.dp.toPx()),
+                180f, -83f, false,
+            )
+            close()
+        }
+        if (!outgoing) path.transform(Matrix().apply { values[Matrix.ScaleX] = -1f; values[Matrix.TranslateX] = w })
+        path
+    }
+
+    /**
      * Heights (px) of the top and bottom bands that hold every curve of the outline
      * (corners and tail); between them both sides run straight.
      */
     internal fun capHeights(size: Size, density: Density): Pair<Float, Float> = with(density) {
         val r = cornerR.toPx().coerceAtMost(size.height / 2f)
+        if (tailBottom) {
+            val rise = if (showTail) BOTTOM_TAIL_RISE.toPx().coerceAtMost(size.height / 2f) else 0f
+            return@with r to maxOf(r, rise)
+        }
         val th = if (showTail) tailH.toPx().coerceAtMost(size.height / 2f) else 0f
         maxOf(r, th) to r
     }
 }
+
+/** How high the bottom tail climbs the bubble's side. */
+private val BOTTOM_TAIL_RISE = 11.dp
 
 private fun Path.roundedRect(w: Float, h: Float, r: Float) {
     moveTo(r, 0f)
@@ -110,5 +150,5 @@ private fun Path.roundedRect(w: Float, h: Float, r: Float) {
 }
 
 /** Friendly factory mirroring the helper-function name used at call sites. */
-fun bubbleShape(outgoing: Boolean, showTail: Boolean, radius: Dp = 18.dp): Shape =
-    BubbleShape(outgoing = outgoing, showTail = showTail, cornerR = radius)
+fun bubbleShape(outgoing: Boolean, showTail: Boolean, radius: Dp = 18.dp, tailBottom: Boolean = false): Shape =
+    BubbleShape(outgoing = outgoing, showTail = showTail, cornerR = radius, tailBottom = tailBottom)

@@ -324,6 +324,7 @@ fun ViewerHost(
             showPlayButton = state.chromeShown,
             autoPlayId = session.pages.items.getOrNull(session.pages.firstPage)?.id,
             onPlayerChanged = { player = it },
+            onOpenDocument = callbacks.onOpenWith,
             transform = { isCurrent, content ->
                 TransformLayer(
                     state = transformState,
@@ -404,6 +405,7 @@ fun BoxScope.PagerLayer(
     showPlayButton: Boolean = true,
     autoPlayId: String? = null,
     onPlayerChanged: (ExoPlayer?) -> Unit = {},
+    onOpenDocument: ((com.alphamessenger.ui.chat.media.MediaItem) -> Unit)? = null,
     transform: @Composable (isCurrent: Boolean, content: @Composable () -> Unit) -> Unit =
         { _, content -> content() },
 ) {
@@ -416,6 +418,7 @@ fun BoxScope.PagerLayer(
         showPlayButton = showPlayButton,
         autoPlayId = autoPlayId,
         onPlayerChanged = onPlayerChanged,
+        onOpenDocument = onOpenDocument,
         transform = transform,
     )
 }

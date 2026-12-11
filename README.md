@@ -6,7 +6,7 @@
 
 **A private messenger with no phone number, no central server and no one in the middle.**
 
-End-to-end encrypted with MLS, carried over Nostr, optionally through Tor.
+End-to-end encrypted with MLS and post-quantum keys, carried over Nostr, optionally through Tor.
 The core is written in Rust; the app is native Android.
 
 [![Build](https://github.com/project0day/AlphaMessenger/actions/workflows/build.yml/badge.svg)](https://github.com/project0day/AlphaMessenger/actions/workflows/build.yml)
@@ -14,6 +14,7 @@ The core is written in Rust; the app is native Android.
 ![Android 8+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
 ![Rust](https://img.shields.io/badge/core-Rust-B7410E?logo=rust&logoColor=white)
 ![MLS](https://img.shields.io/badge/E2EE-MLS%20RFC%209420-6E56CF)
+![Post-quantum](https://img.shields.io/badge/PQ-X25519%20%2B%20ML--KEM--768-2E7D32)
 ![Nostr](https://img.shields.io/badge/network-Nostr-8E44AD)
 ![Tor](https://img.shields.io/badge/Tor-built--in-7D4698?logo=torproject&logoColor=white)
 
@@ -42,6 +43,7 @@ Most messengers know who you are (your phone number), who you talk to (their ser
 - **No phone number, no email, no account server.** Your account is a key pair created on your phone, backed up as a recovery phrase.
 - **No server in the middle.** Messages travel through public [Nostr](https://github.com/nostr-protocol/nips) relays you choose, media through Blossom servers. They only ever see ciphertext. The project runs a reserve relay, used only when you have no working relay left, and a read-only archive for the Alpha channel's media; both see only ciphertext too.
 - **Encryption by default, everywhere.** One-to-one chats, groups and channels all use [MLS (RFC 9420)](https://www.rfc-editor.org/rfc/rfc9420), the IETF standard for group end-to-end encryption, with forward secrecy and post-compromise security.
+- **Ready for quantum computers.** New chats and groups agree their keys with the hybrid X25519 + ML-KEM-768 scheme ([X-Wing](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/), ML-KEM is NIST FIPS 203), so traffic recorded today stays closed even to a future quantum computer. Existing one-to-one chats move over by themselves, history included. Keys are renewed every day or every 100 messages.
 - **Tor built in.** One switch routes all traffic through Tor. Secret chats always use it.
 - **No ads, no analytics, no trackers, no Google push.** The app reports nothing about you to anyone.
 - **Open source** under the AGPL, so anyone can check all of the above.
@@ -50,7 +52,7 @@ Most messengers know who you are (your phone number), who you talk to (their ser
 
 | | |
 |---|---|
-| 💬 **Chats** | One-to-one, groups, channels with comments, replies, reactions, edits, polls, link previews, stickers, GIFs |
+| 💬 **Chats** | One-to-one, groups, channels with comments, replies, reactions, edits, polls, link previews, stickers, GIFs, scheduled and silent messages; a chat reopens where you left it |
 | 🎙️ **Voice & video** | Voice notes, round video messages, voice and video calls |
 | 🖼️ **Media** | Photos, videos and albums of any size, files, streaming playback, in-chat gallery |
 | 🕶️ **Privacy tools** | Secret chats (Tor only), view-once media, disappearing messages, anonymous channel admins, chat requests from strangers |
@@ -58,7 +60,7 @@ Most messengers know who you are (your phone number), who you talk to (their ser
 | 📱 **Linked devices** | Your account on several phones, each with its own key |
 | 💾 **Backup & export** | Encrypted backups, export of a chat, a channel or your profile |
 | 🗂️ **Organize** | Folders, archive, pinned chats, saved messages with tags, search across all chats |
-| 🤖 **Assistant** | An optional AI assistant that talks only to the service you set up, never through us |
+| 🤖 **Assistant** | An optional AI assistant that talks only to the service you set up, never through us: reasoning levels, web search with your own keys, memory, pictures and voice, councils of several models, token usage under each answer |
 | 🎨 **Looks** | Themes, chat wallpapers and patterns (with blur and your own colours), day and night modes |
 
 ## Under the hood
@@ -66,7 +68,7 @@ Most messengers know who you are (your phone number), who you talk to (their ser
 | Layer | What it uses |
 |---|---|
 | **Identity** | A secp256k1 key pair (Nostr). No identifiers tied to you in the real world. |
-| **Messages** | MLS, ciphersuite `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`, via [OpenMLS](https://github.com/openmls/openmls) |
+| **Messages** | MLS via [OpenMLS](https://github.com/openmls/openmls). Post-quantum hybrid ciphersuite `MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519` for new chats and groups; `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519` with peers on older versions. Own keys rotated daily for post-compromise security. |
 | **Transport** | Nostr relays. One-to-one invitations go as gift-wrapped events (NIP-59), which hide the sender. Group traffic goes as sealed events under rotating per-group keys. |
 | **Anonymity** | Embedded Tor (runs in its own process), with stream isolation |
 | **Media** | Encrypted on the phone with XChaCha20-Poly1305, streamed in chunks, stored on Blossom servers as opaque blobs |

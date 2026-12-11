@@ -216,6 +216,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
             val variant by themeViewModel.themeVariant.collectAsState()
             val msgFontScale by themeViewModel.messageFontScale.collectAsState()
             val bubbleRadius by themeViewModel.bubbleRadius.collectAsState()
+            val bubbleTailBottom by themeViewModel.bubbleTailBottom.collectAsState()
             val chatWallpaper by themeViewModel.chatWallpaper.collectAsState()
             val customTheme by themeViewModel.activeCustom.collectAsState()
             AlphaTheme(
@@ -228,6 +229,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
                 messageFontScale = msgFontScale,
                 chatWallpaper = chatWallpaper,
                 bubbleRadius = bubbleRadius,
+                bubbleTailBottom = bubbleTailBottom,
               ) {
                 // Joining through a link always waits for a yes.
                 inviteToConfirm.value?.let { link ->

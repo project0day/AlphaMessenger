@@ -372,6 +372,22 @@ fun ThemeSelectorScreen(
                             colors = colors, onChange = { radius = it }, onDone = { themeViewModel.setBubbleRadius(radius) },
                         )
                     }
+                    // --- Where a run of messages carries its tail (and a group its avatar) ---
+                    val tailBottom by themeViewModel.bubbleTailBottom.collectAsState()
+                    com.alphamessenger.ui.components.OptionSection(stringResource(R.string.theme_bubble_tail))
+                    com.alphamessenger.ui.components.OptionGroup {
+                        com.alphamessenger.ui.components.OptionChoiceRow(
+                            title = stringResource(R.string.theme_tail_top),
+                            selected = !tailBottom,
+                            onClick = { hapticTick(ctx); themeViewModel.setBubbleTailBottom(false) },
+                        )
+                        com.alphamessenger.ui.components.OptionDivider()
+                        com.alphamessenger.ui.components.OptionChoiceRow(
+                            title = stringResource(R.string.theme_tail_bottom),
+                            selected = tailBottom,
+                            onClick = { hapticTick(ctx); themeViewModel.setBubbleTailBottom(true) },
+                        )
+                    }
                     // --- Message menu: beside the message (frosted) or the bottom panel ---
                     com.alphamessenger.ui.chat.MessageMenuPrefs.load(ctx)
                     val menuPrefs = com.alphamessenger.ui.chat.MessageMenuPrefs

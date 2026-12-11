@@ -17,6 +17,24 @@ import java.net.InetAddress
 import java.net.URL
 import java.util.concurrent.TimeUnit
 
+/** Tokens one request cost, as the service counted them. */
+data class TokenUsage(val input: Int = 0, val output: Int = 0, val reasoning: Int = 0) {
+    operator fun plus(o: TokenUsage) = TokenUsage(input + o.input, output + o.output, reasoning + o.reasoning)
+    val isEmpty: Boolean get() = input == 0 && output == 0
+
+    companion object {
+        /** The `usage` object of a completion ({prompt_tokens, completion_tokens, …}). */
+        fun of(o: JSONObject?): TokenUsage? {
+            if (o == null) return null
+            val u = TokenUsage(
+                o.optInt("prompt_tokens"), o.optInt("completion_tokens"),
+                o.optJSONObject("completion_tokens_details")?.optInt("reasoning_tokens") ?: 0,
+            )
+            return u.takeIf { !it.isEmpty }
+        }
+    }
+}
+
 /** A request failed in a way the chat shows as [error]. */
 class AssistantFailure(val error: AssistantError) : Exception(error.kind.name)
 
@@ -111,6 +129,10 @@ object AssistantClient {
         maxTokens: Int? = null,
         /** The model began writing a call to this tool (its arguments are still coming). */
         onToolStart: (String) -> Unit = {},
+        /** Ask the service to count the tokens at the end of the stream. */
+        countUsage: Boolean = false,
+        /** What the request cost, when the service says (once, at the end). */
+        onUsage: (TokenUsage) -> Unit = {},
         onDelta: (thinking: String, answer: String) -> Unit,
     ): List<ToolCall> = withContext(Dispatchers.IO) {
         checkAddress(p.endpoint)
@@ -135,8 +157,10 @@ object AssistantClient {
             messages.put(o)
         }
         val payload = JSONObject().put("model", p.model).put("messages", messages).put("stream", true)
+        if (countUsage) payload.put("stream_options", JSONObject().put("include_usage", true))
         // Some services cut every answer at a small default length unless told otherwise.
         if (maxTokens != null) payload.put("max_tokens", maxTokens)
+        putThinking(payload, p, maxTokens)
         if (tools != null && tools.length() > 0) {
             payload.put("tools", tools)
             if (force != null) payload.put("tool_choice", JSONObject().put("type", "function").put("function", JSONObject().put("name", force)))
@@ -164,10 +188,13 @@ object AssistantClient {
                     val m = o.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
                     split.feed(m?.optString("reasoning_content").orEmpty() + m?.optString("reasoning").orEmpty(), m?.optString("content")?.takeIf { it != "null" }.orEmpty())
                     m?.optJSONArray("tool_calls")?.let { addCalls(calls, it, onToolStart) }
+                    TokenUsage.of(o.optJSONObject("usage"))?.let(onUsage)
                     finishOf(o.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason"))
                     return@use
                 }
                 var done = false
+                // Counted once, at the end; some services repeat a running count in every piece.
+                var usage: TokenUsage? = null
                 try {
                     while (true) {
                         val line = source.readUtf8Line() ?: break
@@ -178,6 +205,7 @@ object AssistantClient {
                         o.optJSONObject("error")?.let { err ->
                             throw AssistantFailure(AssistantError.ofStatus(err.optInt("code", 500).takeIf { it in 400..599 } ?: 500, data, 0))
                         }
+                        TokenUsage.of(o.optJSONObject("usage"))?.let { usage = it }
                         val choice = o.optJSONArray("choices")?.optJSONObject(0) ?: continue
                         val d = choice.optJSONObject("delta")
                         if (d != null) {
@@ -194,11 +222,52 @@ object AssistantClient {
                     throw AssistantFailure(AssistantError(AssistantError.Kind.CUT_OFF, detail = e.message.orEmpty().take(120)))
                 }
                 if (!done) throw AssistantFailure(AssistantError(AssistantError.Kind.CUT_OFF))
+                usage?.let(onUsage)
             }
         } finally {
             cancel?.dispose()
         }
         calls.values.filter { it[1].isNotBlank() }.mapIndexed { i, c -> ToolCall(c[0].ifBlank { "call_$i" }, c[1], c[2], c[3].ifBlank { null }) }
+    }
+
+    /**
+     * The reasoning level in the field each family of services reads. Where a
+     * service has no way to switch reasoning off, OFF sends nothing rather
+     * than a value it would refuse.
+     */
+    private fun putThinking(payload: JSONObject, p: AssistantProfile, maxTokens: Int?) {
+        val level = p.thinking
+        if (level == AssistantThinking.AUTO) return
+        val host = runCatching { URL(baseUrl(p.endpoint)).host.lowercase() }.getOrDefault("")
+        val model = p.model.lowercase()
+        val effort = when (level) {
+            AssistantThinking.LOW -> "low"
+            AssistantThinking.MEDIUM -> "medium"
+            AssistantThinking.HIGH -> "high"
+            else -> null
+        }
+        when {
+            host.endsWith("openrouter.ai") ->
+                payload.put("reasoning", if (effort != null) JSONObject().put("effort", effort) else JSONObject().put("enabled", false))
+            "qwen" in model || "dashscope" in host -> {
+                payload.put("enable_thinking", effort != null)
+                if (effort != null) {
+                    var budget = when (level) { AssistantThinking.LOW -> 4096; AssistantThinking.MEDIUM -> 16384; else -> 32768 }
+                    // The budget must stay below the answer's own limit.
+                    if (maxTokens != null) budget = budget.coerceAtMost(maxOf(1, maxTokens - maxOf(2048, maxTokens / 8)))
+                    payload.put("thinking_budget", budget)
+                }
+            }
+            "deepseek-v4" in model -> {
+                payload.put("thinking", JSONObject().put("type", if (effort != null) "enabled" else "disabled"))
+                if (effort != null) payload.put("reasoning_effort", effort)
+            }
+            // These reason on their own and refuse the field.
+            listOf("deepseek", "glm", "kimi", "minimax").any { it in model } -> Unit
+            effort != null -> payload.put("reasoning_effort", effort)
+            host == "api.openai.com" || host == "generativelanguage.googleapis.com" -> payload.put("reasoning_effort", "none")
+            "volces" in host || "ark." in host || "seed-" in model || "doubao" in model -> payload.put("reasoning_effort", "minimal")
+        }
     }
 
     /** Tool calls arrive in pieces: an index, then the name, then the arguments bit by bit. */

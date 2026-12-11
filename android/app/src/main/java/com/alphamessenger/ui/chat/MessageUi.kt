@@ -133,6 +133,8 @@ data class MessageUi(
     val assistantWriting: Boolean = false,
     /** Relay changes the assistant offers, drawn as a card with Apply. */
     val assistantRelays: com.alphamessenger.assistant.RelayPlan? = null,
+    /** The line under an assistant's answer: what it cost, and its actions on the newest one. */
+    val assistantFooter: AssistantFooterUi? = null,
 ) {
     /** Anything filed as a sticker: its text is the pack's hidden tag, never words to select or edit. */
     val isStickerLike: Boolean get() = isSticker || stickerEmoji != null || stickerLink != null || stickerBuiltin != null
@@ -876,4 +878,14 @@ data class AssistantThinkingUi(
     val connecting: Boolean = false,
     /** The council member it belongs to; empty for a single assistant. */
     val agent: String = "",
+)
+
+/** Under an assistant's answer: its tokens, and on the newest answer Regenerate and Copy. */
+data class AssistantFooterUi(
+    val answerId: String,
+    /** The answer's text, for Copy. */
+    val answer: String,
+    val usage: com.alphamessenger.assistant.TokenUsage?,
+    /** The newest answer of the conversation: it can be written again. */
+    val newest: Boolean,
 )
