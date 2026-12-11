@@ -697,6 +697,13 @@ class ChatViewModel @Inject constructor(
                     chromeKnown = true,
                 )
             }
+            // Opened without the list's hand-off (a notification tap): a direct chat's row carries the
+            // core's key placeholder as its name, so the peer's name is taken from the list's header cache.
+            if (thread == null && !_uiState.value.isGroup && _uiState.value.peerDisplayName.isBlank()) {
+                com.alphamessenger.ui.contacts.ContactInfoCache.header(seedId)?.takeIf { it.first.isNotBlank() }?.let { (name, avatar) ->
+                    _uiState.value = _uiState.value.copy(peerDisplayName = name, peerAvatarPath = avatar)
+                }
+            }
             // A discussion opened from the feed shows its post on the first frame.
             thread?.let { t ->
                 com.alphamessenger.ui.channel.DiscussionHandoff.take(t)?.let { post ->
@@ -1190,7 +1197,17 @@ class ChatViewModel @Inject constructor(
                 // rebuilding the list (identical ids → LazyColumn keeps its items).
                 // Whispers come with the list, in the same frame: drawn without them for one
                 // frame, a whisper shows its content as an ordinary bubble.
+                // The header this state already holds for this very chat (seeded in init), never another chat's.
+                val known = _uiState.value.takeIf { it.chatInfo?.id == chatId }
+                // Cold start from a notification: nothing named the peer yet, so the name comes with the list.
+                val earlyPeer = if (thread == null && known?.peerDisplayName.isNullOrBlank() &&
+                    repository.chatInfoNow(chatId)?.chatType != "group"
+                ) runCatching {
+                    repository.resolvePeerSenderId(chatId, ownId).takeIf { it.isNotBlank() }?.let { repository.getPeerProfile(it) }
+                }.getOrNull()?.takeIf { it.displayName.isNotBlank() } else null
                 _uiState.value = _uiState.value.copy(
+                    peerDisplayName = earlyPeer?.displayName ?: known?.peerDisplayName.orEmpty(),
+                    peerAvatarPath = earlyPeer?.avatarPath ?: known?.peerAvatarPath.orEmpty(),
                     messages = uiMessages, whispers = repository.whispers(chatId), isLoading = false, historyFresh = true,
                     historyComplete = !hasOlder,
                     postQuantum = thread == null && repository.isPostQuantum(chatId),
@@ -1327,8 +1344,9 @@ class ChatViewModel @Inject constructor(
                         switchingChat -> emptyList()
                         else -> _uiState.value.pendingForward
                     },
-                    peerDisplayName = peerName,
-                    peerAvatarPath = peerAvatar,
+                    // A member row without a name never replaces the profile name already shown.
+                    peerDisplayName = peerName.ifBlank { earlyPeer?.displayName ?: known?.peerDisplayName.orEmpty() },
+                    peerAvatarPath = peerAvatar.ifBlank { earlyPeer?.avatarPath ?: known?.peerAvatarPath.orEmpty() },
                     peerProfiles = voiced(profiles + commenterProfiles(threads, profiles, ownId), voices, chatInfo),
                     channelVoices = voices,
                     adminSenders = if (channelCfg != null) adminSendersOf(chatId) else emptySet(),

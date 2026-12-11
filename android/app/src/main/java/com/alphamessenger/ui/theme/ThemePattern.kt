@@ -26,6 +26,8 @@ data class PatternOptions(
     val fx: PatternFx = PatternFx.FLAT,
     /** Gradient colours for [fx]; empty = derived from the ink. */
     val fxColors: List<Color> = emptyList(),
+    /** False: the background alone (its colour, gradient or mesh), no figures. */
+    val figures: Boolean = true,
 )
 
 /**
@@ -66,7 +68,8 @@ object ThemePattern {
         val set = (pool.takeIf { it.size >= 3 } ?: PATTERN_RECIPES.first().set)
             // Named figures always go in; the found ones are a fresh handful each time.
             .let { all -> named + all.filter { it !in named }.shuffled(rnd) }.take(18)
-        val items = PatternLayout.scatter(set, TILE, o.density.fill, o.size.range, o.rotate.coerceIn(0f, 45f), seed, o.arrange, o.depth.coerceIn(0.4f, 1f))
+        val tile = PatternLayout.tileFor(o.size.range, o.density.fill)
+        val items = if (!o.figures) emptyList() else PatternLayout.scatter(set, tile, o.density.fill, o.size.range, o.rotate.coerceIn(0f, 45f), seed, o.arrange, o.depth.coerceIn(0.4f, 1f))
         // The figures read on the background in either mode: a stronger tint of the ink on light, a softer one on dark.
         val (lightBg, lightInk, darkBg, darkInk) = if (light) {
             Quad(bg, readable(ink, bg.first(), true), bg.map { lerp(it, Color.Black, 0.86f) }, lerp(ink, Color.White, 0.35f))
@@ -74,14 +77,12 @@ object ThemePattern {
             Quad(bg.map { lerp(it, Color.White, 0.9f) }, lerp(ink, Color.Black, 0.25f), bg, readable(ink, bg.first(), false))
         }
         return PatternSpec(
-            name.take(32), TILE, lightBg, lightInk, darkBg, darkInk, degrees,
+            name.take(32), tile, lightBg, lightInk, darkBg, darkInk, degrees,
             (o.opacity ?: if (light) 0.2f else 0.22f).coerceIn(0.05f, 0.6f), 1f,
             o.stroke.coerceIn(0.8f, 3.5f), o.blur.coerceIn(0f, 12f), items, fit = true,
             fx = o.fx, fxColors = o.fxColors.take(4),
         )
     }
-
-    private const val TILE = 300f
 
     /**
      * Figures for a subject: each word searched on its own and the results dealt in

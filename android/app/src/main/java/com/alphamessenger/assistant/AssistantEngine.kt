@@ -810,7 +810,7 @@ class AssistantEngine @Inject constructor(
         if (AssistantPerm.THEMES in p.perms) {
             append("\n\nTo give a theme, call propose_theme (with its pattern for the chat background); for a background alone, propose_pattern. ")
             append("A theme is the whole look, so design it as one: colours of the background, panels, accent, both kinds of bubbles and the ticks; ")
-            append("a pattern whose figures you choose with find_icons (6-14 that belong together) with its layout, tilt, strength, line width, softness and fill (flat ink, a glowing gradient, or cut out of the ground); ")
+            append("a pattern whose figures you choose with find_icons (6-14 that belong together) with its layout, tilt, strength, line width, softness and fill (flat ink, a glowing gradient, or cut out of the ground), or no figures at all when the user wants a plain colour or gradient; ")
             append("and, when the idea calls for it, the bubbles' corners and tail, the message text size and the glass of the chat's bars. ")
             append("Keep text readable: light text on dark backgrounds and the reverse; the pattern a quiet texture, not a poster. ")
             append("Never type alpha://theme/ links yourself: hand-made ones break. Each new request for a theme is a new propose_theme call. Theme and pattern names are always in English (they are shared across languages); talk to the user in their language as usual.")

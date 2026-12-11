@@ -87,14 +87,16 @@ object AssistantTools {
         if (AssistantPerm.THEMES in p.perms) {
             put(fn(
                 "propose_theme",
-                "Offer the user a complete look for the app: every colour, a chat background of drawn figures, and optionally the shape of " +
-                    "bubbles, the message text size and the glass of the chat's panels. They see a live preview and decide; Apply puts it all on. " +
-                    "Each request for a theme is a new call. Colours are required; everything else has a sound default, so set only what the " +
-                    "design needs. For the figures, first call find_icons and pass the best 6-14 names in \"icons\".",
+                "Offer the user a complete look for the app: every colour, the chat background, and optionally the shape of bubbles, the " +
+                    "message text size and the glass of the chat's panels. They see a live preview and decide; Apply puts it all on. Each " +
+                    "request for a theme is a new call. The background is one of: drawn figures over the colours (default); the colours alone " +
+                    "(figures=false: a plain colour, gradient or mesh, whenever the user asks for no pattern); figures lit by a vivid gradient " +
+                    "(fill_style=glow); figures cut out of the ground with a gradient showing through (fill_style=cut). Pick what the request " +
+                    "asks for and vary it between themes. For figures, first call find_icons and pass the best 6-14 names in \"icons\".",
                 props(
                     *(themeColourProps() + patternProps(subjectKey = "pattern") + styleProps()).toTypedArray(),
                 ),
-                "name", "dark", "accent", "outgoing", "background", "pattern",
+                "name", "dark", "accent", "outgoing", "background",
             ))
             put(fn(
                 "propose_pattern",
@@ -503,7 +505,9 @@ object AssistantTools {
     private fun patternProps(subjectKey: String): List<Pair<String, JSONObject>> = listOf(
         subjectKey to str("What the background figures show, 2-5 English words on the subject (e.g. \"coffee desserts\", \"space rockets stars\"); used when \"icons\" is not given or too short."),
         "icons" to arr("Figure names from find_icons (6-14 that suit the subject and each other); they all go into the pattern."),
-        "density" to enumOf("sparse", "normal", "dense"),
+        "figures" to bool("false = no figures, the background colours alone (plain, gradient or mesh). Default true."),
+        "density" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("sparse", "normal", "dense")))
+            .put("description", "How close the figures sit. normal (default) reads as a full wallpaper; dense for a rich, busy one; sparse only on request."),
         "figure_size" to enumOf("small", "medium", "large"),
         "layout" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("scatter", "grid")))
             .put("description", "scatter: evenly spread like a hand-drawn wallpaper; grid: a calm staggered lattice."),
@@ -555,6 +559,7 @@ object AssistantTools {
             depth = a.num("depth") ?: 0.8f,
             ink = colourOf(a.optString("ink")),
             fx = com.alphamessenger.ui.theme.PatternFx.of(a.optString("fill_style")),
+            figures = !a.has("figures") || a.optBoolean("figures", true),
             fxColors = a.optJSONArray("fill_colors")?.let { arr -> (0 until arr.length()).mapNotNull { colourOf(arr.optString(it)) } }.orEmpty(),
         )
     }

@@ -111,7 +111,8 @@ fun PatternEditorScreen(start: PatternSpec?, startRecipe: Int, onBack: () -> Uni
         if (!own) it else it.copy(lightBg = lightBg.toList(), lightInk = lightInk, darkBg = darkBg.toList(), darkInk = darkInk, degrees = degrees)
     }
 
-    OptionScreen(stringResource(R.string.wp_pattern_title), onBack = onBack) {
+    // The preview stays pinned above the controls, so every slider shows its effect as it moves.
+    OptionScreen(stringResource(R.string.wp_pattern_title), onBack = onBack, pinned = {
         Column(Modifier.padding(horizontal = 16.dp)) {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cs.bgSecondary).padding(4.dp),
@@ -125,8 +126,8 @@ fun PatternEditorScreen(start: PatternSpec?, startRecipe: Int, onBack: () -> Uni
                     ) { Text(stringResource(label), color = cs.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Box(Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(20.dp))) {
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(20.dp))) {
                 PatternWallpaper(spec, Modifier.fillMaxSize(), dark = dark)
                 Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom)) {
                     Text(
@@ -142,7 +143,10 @@ fun PatternEditorScreen(start: PatternSpec?, startRecipe: Int, onBack: () -> Uni
                     )
                 }
             }
-            Spacer(Modifier.height(14.dp))
+        }
+    }) {
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Spacer(Modifier.height(4.dp))
             // Alpha's patterns.
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PATTERN_RECIPES.forEachIndexed { i, r ->

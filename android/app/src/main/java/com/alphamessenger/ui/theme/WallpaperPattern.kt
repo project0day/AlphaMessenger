@@ -137,7 +137,7 @@ data class PatternSpec(
             val light = side("light") ?: return null
             val dark = side("dark") ?: light
             val arr = o.optJSONArray("items") ?: return null
-            if (arr.length() == 0 || arr.length() > MAX_ITEMS) return null
+            if (arr.length() > MAX_ITEMS) return null
             val tile = num("tile", 80f, 400f, 200f)
             val items = (0 until arr.length()).map { i ->
                 val it = arr.getJSONObject(i)
@@ -331,6 +331,22 @@ object PatternLayout {
         return 1.15f * sc * (0.25f * hypot(w, h) + 0.25f * maxOf(w, h))
     }
 
+    private fun gapOf(fill: Float) = ((0.38f - fill) * 50f).coerceIn(2f, 18f)
+
+    private fun typicalOf(size: ClosedFloatingPointRange<Float>) =
+        1.15f * (size.start + size.endInclusive) / 2f * (0.25f * hypot(MotifBounds.FIT, MotifBounds.FIT * 0.8f) + 0.25f * MotifBounds.FIT)
+
+    /**
+     * The tile that holds about [FIGURES] figures at [fill]: density moves figures closer by shrinking the
+     * repeat, since a pattern's figure count is capped and a fixed tile could only spread them apart.
+     */
+    fun tileFor(size: ClosedFloatingPointRange<Float>, fill: Float): Float {
+        val cell = typicalOf(size) + gapOf(fill) / 2f
+        return kotlin.math.sqrt(FIGURES * Math.PI.toFloat() * cell * cell / 0.78f).coerceIn(140f, 400f)
+    }
+
+    private const val FIGURES = 80
+
     fun scatter(
         icons: List<String>, tile: Float, fill: Float, size: ClosedFloatingPointRange<Float>, rotate: Float, seed: Long,
         arrange: Arrange = Arrange.SCATTER,
@@ -351,14 +367,13 @@ object PatternLayout {
         }
         fun turn() = ((r() * 2f - 1f) * rotate).roundToInt().toFloat()
         fun ink() = if (depth >= 1f) 1f else depth + r() * (1f - depth)
-        val avg = (size.start + size.endInclusive) / 2f
-        val typical = 1.15f * avg * (0.25f * hypot(MotifBounds.FIT, MotifBounds.FIT * 0.8f) + 0.25f * MotifBounds.FIT)
+        val typical = typicalOf(size)
         if (arrange == Arrange.GRID) {
             val count = (fill * tile * tile / (Math.PI.toFloat() * typical * typical)).roundToInt().coerceIn(6, PatternSpec.MAX_ITEMS - 2)
             return grid(count, tile, size, ::next, ::r, ::turn, ::ink)
         }
-        // Density is the free space kept between neighbours; widened when the tile would need more figures than a pattern holds.
-        var gap = ((0.40f - fill) * 70f).coerceIn(5f, 22f)
+        // Density is the free space kept between neighbours; widened only when a fixed tile would need more figures than a pattern holds.
+        var gap = gapOf(fill)
         while (tile * tile * 0.78f / (Math.PI.toFloat() * (typical + gap / 2f) * (typical + gap / 2f)) > PatternSpec.MAX_ITEMS - 6) gap += 2f
         return spread(tile, size, gap, usable, ::next, ::r, ::turn, ::ink)
     }
@@ -454,10 +469,13 @@ object PatternLayout {
     }
 }
 
-/** How much of the tile the figures cover, by their real outline (for a density control's start). */
+/** The density [relaid] would need to give this spacing (for a density control's start). */
 fun PatternSpec.fillEstimate(): Float {
-    val covered = items.filter { !it.raw }.sumOf { val r = PatternLayout.reachOf(it.d, it.s); (Math.PI * r * r) }
-    return (covered / (tile * tile)).toFloat()
+    val figures = items.filter { !it.raw }
+    if (figures.isEmpty()) return 0.23f
+    val cell = kotlin.math.sqrt(tile * tile * 0.78f / (figures.size * Math.PI.toFloat()))
+    val reach = figures.map { PatternLayout.reachOf(it.d, it.s) }.average().toFloat()
+    return 0.38f - 2f * (cell - reach) / 50f
 }
 
 /**
@@ -473,7 +491,8 @@ fun PatternSpec.relaid(fill: Float, seed: Long): PatternSpec {
     val hi = maxOf(figures.maxOf { it.s }, lo + 0.05f)
     val tilt = figures.maxOf { kotlin.math.abs(it.r) }
     val depth = figures.minOf { it.a }
-    return copy(items = PatternLayout.scatter(names, tile, fill, lo..hi, tilt, seed, depth = depth), fit = true)
+    val t = PatternLayout.tileFor(lo..hi, fill)
+    return copy(tile = t, items = PatternLayout.scatter(names, t, fill, lo..hi, tilt, seed, depth = depth), fit = true)
 }
 
 /** A brand pattern: which figures, how they lie, and its colour pairs (light bg, ink, dark bg, ink). */
@@ -641,7 +660,7 @@ fun PatternWallpaper(spec: PatternSpec, modifier: Modifier = Modifier, dark: Boo
         value = withContext(Dispatchers.Default) { runCatching { renderPatternTile(spec, ink, density) }.getOrNull() }
     }
     Box(modifier.clipToBounds().patternBackground(spec.bg(dark), spec.degrees)) {
-        val bmp = tile ?: return@Box
+        val bmp = tile?.takeIf { spec.items.isNotEmpty() } ?: return@Box
         // The layer reaches past the edges by the blur, so the softened edge falls outside the screen.
         val reach = (spec.blur * 2.5f).dp
         Box(
