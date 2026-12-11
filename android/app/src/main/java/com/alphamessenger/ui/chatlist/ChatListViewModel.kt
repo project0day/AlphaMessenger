@@ -114,7 +114,8 @@ data class ChatListState(
 class ChatListViewModel @Inject constructor(
     private val strings: com.alphamessenger.util.Strings,
     private val networkMonitor: com.alphamessenger.data.NetworkMonitor,
-    val repository: AlphaCoreRepository
+    val repository: AlphaCoreRepository,
+    private val assistant: com.alphamessenger.assistant.AssistantEngine,
 ) : ViewModel() {
 
     // Reload requests while one runs fold into a single next one: a burst of
@@ -693,6 +694,22 @@ class ChatListViewModel @Inject constructor(
         }
     }
 
+    /** Opens a found message; one in a conversation put aside comes back into its assistant's chat first. */
+    fun openFound(m: FoundMessage, open: () -> Unit) {
+        val profile = com.alphamessenger.assistant.AssistantStore.profileOfChat(m.chatId)
+        if (m.conversation.isEmpty() || profile == null) return open()
+        viewModelScope.launch(Dispatchers.IO) {
+            assistant.stopAndSettle(m.chatId)
+            runCatching { repository.assistantOpenConversation(profile.id, m.conversation) }
+            com.alphamessenger.ui.chat.ConversationSnapshotCache.clear(m.chatId)
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                open()
+                // The swap moved conversations: hits found before it point at old places.
+                updateSearchQuery(_uiState.value.searchQuery)
+            }
+        }
+    }
+
     private var foundOffset = 0
 
     private suspend fun foundPage(query: String, offset: Int): Pair<List<FoundMessage>, Boolean> {
@@ -717,18 +734,22 @@ class ChatListViewModel @Inject constructor(
         val chats = (st.chats + st.groups).associateBy { it.id }
         val match = com.alphamessenger.ui.chat.text.SearchMatch
         val found = hits.mapNotNull { h ->
-            val chat = chats[h.chatId] ?: return@mapNotNull null
-            val text = match.visible(h.content)
+            val bot = com.alphamessenger.assistant.isAssistantChat(h.chatId)
+            // A conversation put aside is listed under its assistant's chat.
+            val chatId = if (bot) h.chatId.substringBefore('~') else h.chatId
+            val chat = chats[chatId] ?: return@mapNotNull null
+            val text = match.visible(if (bot) com.alphamessenger.assistant.AssistantMarks.answerOf(h.content) else h.content)
             val sender = if (h.senderId == "self") "" else senderNames.getOrPut(h.senderId) {
                 runCatching { repository.getPeerProfile(h.senderId).displayName }.getOrDefault("")
             }
             val ok = when {
                 q.isEmpty() -> true
-                byName -> match.matches(st.peerByChat[h.chatId]?.displayName.orEmpty() + " " + chat.name.orEmpty() + " " + sender, q)
+                byName -> match.matches(st.peerByChat[chatId]?.displayName.orEmpty() + " " + chat.name.orEmpty() + " " + sender, q)
                 else -> match.matches(text + " " + h.mediaName, q)
             }
             if (!ok) return@mapNotNull null
-            FoundMessage(h.messageId, h.chatId, h.senderId == "self", sender, text, h.createdAt, h.mediaKind, h.mediaName)
+            FoundMessage(h.messageId, chatId, h.senderId == "self", sender, text, h.createdAt, h.mediaKind, h.mediaName,
+                conversation = h.chatId.takeIf { it != chatId }.orEmpty())
         }.let { list ->
             // Photos, videos and links are drawn as tiles and cards: they need the whole message.
             val drawn = list.filter { it.kind == "media" || it.kind == "link" }
@@ -1150,6 +1171,8 @@ data class FoundMessage(
     val name: String,
     /** The whole message, for the kinds drawn as tiles and cards (media, links). */
     val ui: com.alphamessenger.ui.chat.MessageUi? = null,
+    /** The assistant conversation put aside that holds the message; empty when it is in [chatId] itself. */
+    val conversation: String = "",
 )
 
 /** What the search looks through. Chats and channels filter the same results; the

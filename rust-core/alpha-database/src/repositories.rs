@@ -3576,6 +3576,21 @@ mod search_tests {
     }
 
     #[test]
+    fn assistant_replies_are_found_by_their_answer_only() {
+        let conn = db();
+        let mark = "\u{2}AIT\u{2}";
+        put(&conn, "r", &format!("Watch Interstellar tonight{mark}{{\"t\":\"hidden reasoning https://x.org\"}}"), "2026-01-01T10:00:00Z");
+        put(&conn, "e", "\u{2}AIE\u{2}{\"k\":\"SERVER\"}", "2026-01-01T11:00:00Z");
+        let ids = |q: &str, k: Option<&str>| MessageRepo::search(&conn, q, &SearchFilter { kind: k, ..Default::default() }, 50, 0)
+            .unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids("interst", None), vec!["r"]);
+        assert!(ids("hidden", None).is_empty());
+        assert!(ids("server", None).is_empty());
+        // A link in the reasoning does not make the reply a link.
+        assert!(ids("", Some("link")).is_empty());
+    }
+
+    #[test]
     fn kinds_are_listed_and_files_found_by_name() {
         let conn = db();
         let media = |id: &str, r: &str, body: Option<&str>, at: &str| {

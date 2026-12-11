@@ -197,6 +197,11 @@ fn migrations() -> Vec<Migration> {
             description: "Group changes shown in the chat history",
             sql: include_str!("migrations/037_group_updates.sql"),
         },
+        Migration {
+            version: 38,
+            description: "Assistant replies found by their answer",
+            sql: include_str!("migrations/038_assistant_search.sql"),
+        },
     ]
 }
 

@@ -750,7 +750,8 @@ fun ChatListScreen(
                 onOpen = { m ->
                     SearchHistory.addQuery(ctxHistory, uiState.searchQuery)
                     SearchHistory.addChat(ctxHistory, m.chatId)
-                    onOpenFound(m.chatId, m.id, uiState.searchQuery.trim())
+                    val q = uiState.searchQuery.trim()
+                    viewModel.openFound(m) { onOpenFound(m.chatId, m.id, q) }
                 },
                 onLoadMore = viewModel::loadMoreFound,
                 mediaLoader = { ref -> viewModel.repository.downloadMediaToCache(ref) },
