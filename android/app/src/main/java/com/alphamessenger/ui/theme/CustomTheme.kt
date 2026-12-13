@@ -81,6 +81,22 @@ data class CustomTheme(
         )
     }
 
+    /**
+     * Own bubbles shaded until the theme's own text tone reads on them, so both sides of a
+     * chat write in one tone (a light bubble in a dark theme otherwise gets black text).
+     */
+    fun withOwnTextInTone(): CustomTheme {
+        val text = if (isLight) Color(0xFF15171B) else Color.White
+        val away = if (isLight) Color.White else Color.Black
+        var a = out1
+        var b = out2
+        var i = 0
+        while (contrast(text, lerp(a, if (gradient) b else a, 0.5f)) < 4.5f && i < 20) {
+            a = lerp(a, away, 0.1f); b = lerp(b, away, 0.1f); i++
+        }
+        return if (i == 0) this else copy(out1 = a, out2 = b)
+    }
+
     /** How readable the weakest text is (WCAG ratio): own bubble, incoming bubble. */
     fun readability(): Pair<Float, Float> {
         val s = scheme()

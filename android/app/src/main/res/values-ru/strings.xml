@@ -289,10 +289,9 @@
     <string name="theme_sample_name">Michael</string>
     <string name="common_online">в сети</string>
     <string name="common_today">Сегодня</string>
-    <string name="theme_msg_1">Привет! Как дела? 👋</string>
-    <string name="theme_msg_2">Привет! Всё отлично 😊</string>
-    <string name="theme_msg_3">Давно не общались!</string>
-    <string name="theme_msg_4">Да, надо встретиться! 🎉</string>
+    <string name="theme_msg_1">Фотографии с поездки получил?</string>
+    <string name="theme_msg_2">Да, отличные. Больше всего нравится та, что у озера.</string>
+    <string name="theme_msg_4">Давай в субботу посмотрим остальные.</string>
     <string name="theme_input_hint">Сообщение...</string>
     <string name="media_kind_photo">Фото</string>
     <string name="media_kind_video">Видео</string>

@@ -18,10 +18,15 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -60,9 +66,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.combinedClickable
 import com.alphamessenger.calls.ui.callBackdrop
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import com.alphamessenger.ui.theme.readableOn
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -933,6 +945,7 @@ internal fun LiveChatPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(chatHeight)
+                    .clipToBounds()
             ) {
                 // Wallpaper layer
                 when (wallpaper) {
@@ -960,86 +973,52 @@ internal fun LiveChatPreview(
                     }
                 }
 
-                // Messages overlay
+                // Messages, newest at the bottom as in a chat; the oldest give way when space runs out.
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .wrapContentHeight(Alignment.Bottom, unbounded = true)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Column {
-                        // Date chip
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(animBgSecondary.copy(alpha = 0.7f))
-                                    .padding(horizontal = 12.dp, vertical = 3.dp),
-                            ) {
-                                Text(
-                                    stringResource(R.string.common_today),
-                                    color = animTextSecondary,
-                                    fontSize = 11.sp,
-                                )
-                            }
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            stringResource(R.string.common_today),
+                            color = animTextSecondary,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(animBgSecondary.copy(alpha = 0.7f))
+                                .padding(horizontal = 12.dp, vertical = 3.dp),
+                        )
+                    }
+                    val first = stringResource(R.string.theme_msg_1)
+                    val outFill = Brush.linearGradient(listOf(animMsgOutStart, animMsgOutEnd))
+                    val outTime = animMsgOutText.copy(alpha = 0.7f)
+                    MockBubble(outgoing = false, time = "14:22", fill = SolidColor(animMsgIn), timeColor = animTextMuted, radius = bubbleRadius) {
+                        MockText(first, animTextPrimary, msgFontFactor)
+                    }
+                    // A short preview has room for two messages: the reply carries a reaction instead of a quote.
+                    if (chatHeight < RICH_PREVIEW_HEIGHT) {
+                        MockBubble(outgoing = true, time = "14:23", fill = outFill, timeColor = outTime, radius = bubbleRadius) {
+                            MockText(stringResource(R.string.theme_msg_2), animMsgOutText, msgFontFactor)
+                            MockReaction(animMsgOutText)
                         }
-
-                        Spacer(Modifier.height(10.dp))
-
-                        // Incoming message 1
-                        MockIncomingBubble(
-                            text = stringResource(R.string.theme_msg_1),
-                            time = "14:22",
-                            bgColor = animMsgIn,
-                            textColor = animTextPrimary,
-                            timeColor = animTextMuted,
-                            fontFactor = msgFontFactor,
-                            radius = bubbleRadius,
-                        )
-
-                        Spacer(Modifier.height(6.dp))
-
-                        // Outgoing message
-                        MockOutgoingBubble(
-                            text = stringResource(R.string.theme_msg_2),
-                            time = "14:23",
-                            gradientStart = animMsgOutStart,
-                            gradientEnd = animMsgOutEnd,
-                            textColor = animMsgOutText,
-                            timeColor = animMsgOutText.copy(alpha = 0.7f),
-                            fontFactor = msgFontFactor,
-                            radius = bubbleRadius,
-                        )
-
-                        Spacer(Modifier.height(6.dp))
-
-                        // Incoming message 2
-                        MockIncomingBubble(
-                            text = stringResource(R.string.theme_msg_3),
-                            time = "14:24",
-                            bgColor = animMsgIn,
-                            textColor = animTextPrimary,
-                            timeColor = animTextMuted,
-                            fontFactor = msgFontFactor,
-                            radius = bubbleRadius,
-                        )
-
-                        Spacer(Modifier.height(6.dp))
-
-                        // Outgoing message 2
-                        MockOutgoingBubble(
-                            text = stringResource(R.string.theme_msg_4),
-                            time = "14:24",
-                            gradientStart = animMsgOutStart,
-                            gradientEnd = animMsgOutEnd,
-                            textColor = animMsgOutText,
-                            timeColor = animMsgOutText.copy(alpha = 0.7f),
-                            fontFactor = msgFontFactor,
-                            radius = bubbleRadius,
-                        )
+                    } else {
+                        MockBubble(outgoing = true, time = "14:23", fill = outFill, timeColor = outTime, radius = bubbleRadius) {
+                            MockQuote(stringResource(R.string.theme_sample_name), first, animMsgOutText, animMsgOutText)
+                            MockText(stringResource(R.string.theme_msg_2), animMsgOutText, msgFontFactor)
+                        }
+                        MockBubble(outgoing = false, time = "14:24", fill = SolidColor(animMsgIn), timeColor = animTextMuted, radius = bubbleRadius) {
+                            MockVoice(played = animAccent, rest = animTextMuted.copy(alpha = 0.45f), button = animAccent, icon = readableOn(animAccent), duration = animTextMuted)
+                        }
+                        MockBubble(outgoing = true, time = "14:25", fill = outFill, timeColor = outTime, radius = bubbleRadius) {
+                            MockText(stringResource(R.string.theme_msg_4), animMsgOutText, msgFontFactor)
+                        }
                     }
                 }
             }
@@ -1099,88 +1078,108 @@ internal fun LiveChatPreview(
 }
 
 @Composable
-private fun MockIncomingBubble(
-    text: String,
+private fun MockBubble(
+    outgoing: Boolean,
     time: String,
-    bgColor: Color,
-    textColor: Color,
+    fill: Brush,
     timeColor: Color,
-    fontFactor: Float,
     radius: Float?,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val shape = radius?.let { com.alphamessenger.ui.chat.bubbleShape(outgoing = outgoing, showTail = false, radius = it.dp) }
+        ?: if (outgoing) RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomStart = 16.dp, bottomEnd = 16.dp)
+        else RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start) {
         Column(
             modifier = Modifier
-                .clip(radius?.let { com.alphamessenger.ui.chat.bubbleShape(outgoing = false, showTail = false, radius = it.dp) } ?: RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp))
-                .background(bgColor)
+                .widthIn(max = 230.dp)
+                .clip(shape)
+                .background(fill)
                 .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
-            Text(
-                text,
-                color = textColor,
-                fontSize = (13f * fontFactor).sp,
-                lineHeight = (17f * fontFactor).sp,
-            )
-            Text(
-                time,
-                color = timeColor,
-                fontSize = 9.sp,
-                modifier = Modifier.align(Alignment.End),
-            )
-        }
-        Spacer(Modifier.weight(1f))
-    }
-}
-
-@Composable
-private fun MockOutgoingBubble(
-    text: String,
-    time: String,
-    gradientStart: Color,
-    gradientEnd: Color,
-    textColor: Color,
-    timeColor: Color,
-    fontFactor: Float,
-    radius: Float?,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Spacer(Modifier.weight(1f))
-        Column(
-            modifier = Modifier
-                .clip(radius?.let { com.alphamessenger.ui.chat.bubbleShape(outgoing = true, showTail = false, radius = it.dp) } ?: RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomStart = 16.dp, bottomEnd = 16.dp))
-                .background(Brush.linearGradient(listOf(gradientStart, gradientEnd)))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-        ) {
-            Text(
-                text,
-                color = textColor,
-                fontSize = (13f * fontFactor).sp,
-                lineHeight = (17f * fontFactor).sp,
-            )
-            Row(
-                modifier = Modifier.align(Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    time,
-                    color = timeColor,
-                    fontSize = 9.sp,
-                )
-                Spacer(Modifier.width(3.dp))
-                // Double check (read indicator)
-                Icon(
-                    AlphaIcons.Filled.Check, null,
-                    tint = timeColor,
-                    modifier = Modifier.size(10.dp),
-                )
+            content()
+            Row(modifier = Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                Text(time, color = timeColor, fontSize = 9.sp)
+                if (outgoing) {
+                    Spacer(Modifier.width(3.dp))
+                    Icon(AlphaIcons.Filled.Check, null, tint = timeColor, modifier = Modifier.size(10.dp))
+                }
             }
         }
     }
 }
+
+@Composable
+private fun MockText(text: String, color: Color, fontFactor: Float) {
+    Text(text, color = color, fontSize = (13f * fontFactor).sp, lineHeight = (17f * fontFactor).sp)
+}
+
+/** A reaction under a message: one emoji and its count. */
+@Composable
+private fun MockReaction(color: Color) {
+    Row(
+        Modifier.padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.16f))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("\u2764\uFE0F", fontSize = 11.sp)
+        Spacer(Modifier.width(4.dp))
+        Text("1", color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Previews at least this tall show the full sample: a quote and a voice message. */
+private val RICH_PREVIEW_HEIGHT = 260.dp
+
+/** A quoted message as replies show it: a bar, the author, one line of the text. */
+@Composable
+private fun MockQuote(author: String, text: String, bar: Color, textColor: Color) {
+    Row(
+        Modifier
+            .padding(bottom = 4.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(bar.copy(alpha = 0.12f))
+            .height(IntrinsicSize.Min),
+    ) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(bar))
+        Column(Modifier.padding(horizontal = 7.dp, vertical = 4.dp)) {
+            Text(author, color = textColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(text, color = textColor.copy(alpha = 0.8f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** A voice message: play button, waveform part played, duration. */
+@Composable
+private fun MockVoice(played: Color, rest: Color, button: Color, icon: Color, duration: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(30.dp).clip(CircleShape).background(button), contentAlignment = Alignment.Center) {
+            Icon(AlphaIcons.Filled.PlayArrow, null, tint = icon, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(8.dp))
+        Column {
+            Canvas(Modifier.width(110.dp).height(18.dp)) {
+                val bar = 2.dp.toPx()
+                val step = size.width / VOICE_WAVE.size
+                VOICE_WAVE.forEachIndexed { i, v ->
+                    val h = size.height * v
+                    drawRoundRect(
+                        if (i < VOICE_WAVE.size * 2 / 5) played else rest,
+                        topLeft = Offset(i * step, (size.height - h) / 2f),
+                        size = Size(bar, h),
+                        cornerRadius = CornerRadius(bar / 2f),
+                    )
+                }
+            }
+            Text("0:14", color = duration, fontSize = 9.sp)
+        }
+    }
+}
+
+private val VOICE_WAVE = floatArrayOf(
+    0.3f, 0.5f, 0.8f, 0.6f, 0.9f, 0.4f, 0.7f, 1f, 0.5f, 0.3f, 0.6f, 0.85f, 0.45f, 0.7f, 0.35f,
+    0.55f, 0.9f, 0.6f, 0.4f, 0.75f, 0.5f, 0.3f, 0.6f, 0.4f, 0.25f,
+)
 
 // --- HORIZONTAL THEME CARDS — mini-preview for each theme ---
 

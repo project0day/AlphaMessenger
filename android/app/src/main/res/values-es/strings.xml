@@ -289,10 +289,9 @@ cuando quieras en los ajustes del dispositivo.</string>
     <string name="theme_sample_name">Michael</string>
     <string name="common_online">en línea</string>
     <string name="common_today">Hoy</string>
-    <string name="theme_msg_1">¡Hola! ¿Qué tal? 👋</string>
-    <string name="theme_msg_2">¡Hola! Todo genial 😊</string>
-    <string name="theme_msg_3">¡Hacía tiempo!</string>
-    <string name="theme_msg_4">¡Sí, hay que vernos! 🎉</string>
+    <string name="theme_msg_1">¿Te llegaron las fotos del viaje?</string>
+    <string name="theme_msg_2">Sí, son geniales. La del lago es mi favorita.</string>
+    <string name="theme_msg_4">Veamos el resto el sábado.</string>
     <string name="theme_input_hint">Mensaje...</string>
     <string name="media_kind_photo">Fotos</string>
     <string name="media_kind_video">Vídeo</string>

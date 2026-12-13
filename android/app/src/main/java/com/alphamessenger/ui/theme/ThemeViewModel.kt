@@ -10,6 +10,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -28,6 +29,12 @@ private val KEY_WALLPAPER_ID = stringPreferencesKey("chat_wallpaper_id")
 private val KEY_WALLPAPER_URI = stringPreferencesKey("chat_wallpaper_uri")
 /** The backgrounds the user made, newest first (ids, ";"-joined). */
 private val KEY_CUSTOM_WALLPAPERS = stringPreferencesKey("custom_wallpapers")
+
+/** The own theme in use, for readers outside the UI (the assistant); kept by [ThemeViewModel]. */
+object ActiveTheme {
+    @Volatile var custom: CustomTheme? = null
+}
+
 /** The user's own themes: one per line, "id|code" ([CustomTheme.encode]). */
 private val KEY_CUSTOM_THEMES = stringPreferencesKey("custom_themes")
 /** The own theme in use (its id); absent = a built-in theme or the device's mode. */
@@ -95,6 +102,7 @@ class ThemeViewModel @Inject constructor(
 
     /** The own theme in use, or null. */
     val activeCustom: StateFlow<CustomTheme?> = resolved.map { it.second }
+        .onEach { ActiveTheme.custom = it }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** No explicit choice: the pair follows the device's dark/light mode. */

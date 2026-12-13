@@ -55,8 +55,15 @@ data class ChatTurn(
  */
 object AssistantClient {
     private val JSON = "application/json".toMediaType()
+    private const val GOOGLE_HOST = "generativelanguage.googleapis.com"
 
-    fun baseUrl(endpoint: String): String = endpoint.trim().trimEnd('/')
+    fun baseUrl(endpoint: String): String {
+        val e = endpoint.trim().trimEnd('/')
+        // Google's own API path speaks another protocol; its compatible one lives under /openai.
+        val u = runCatching { URL(e) }.getOrNull()
+        if (u == null || !u.host.equals(GOOGLE_HOST, ignoreCase = true) || e.endsWith("/openai")) return e
+        return if (u.path.isBlank()) "$e/v1beta/openai" else "$e/openai"
+    }
 
     /** https everywhere; plain http only to this phone or the local network (a model at home). */
     fun checkAddress(endpoint: String) {
@@ -93,6 +100,7 @@ object AssistantClient {
     /** The service's models, for "Check connection". */
     suspend fun models(p: AssistantProfile, key: String): List<String> = withContext(Dispatchers.IO) {
         checkAddress(p.endpoint)
+        if (AssistantAnthropic.handles(p.endpoint)) return@withContext AssistantAnthropic.models(p, key)
         val body = exec(client(p, 30).newCall(request(p, key, "/models").get().build()))
         runCatching {
             val a = JSONObject(body).optJSONArray("data") ?: JSONArray()
@@ -136,6 +144,7 @@ object AssistantClient {
         onDelta: (thinking: String, answer: String) -> Unit,
     ): List<ToolCall> = withContext(Dispatchers.IO) {
         checkAddress(p.endpoint)
+        if (AssistantAnthropic.handles(p.endpoint)) return@withContext AssistantAnthropic.chat(p, key, turns, tools, onToolStart, onUsage, onDelta)
         val messages = JSONArray()
         for (t in turns) {
             val o = JSONObject().put("role", t.role)
@@ -146,7 +155,7 @@ object AssistantClient {
                     .put("tool_calls", JSONArray(t.toolCalls.map { c ->
                         JSONObject().put("id", c.id).put("type", "function")
                             .put("function", JSONObject().put("name", c.name).put("arguments", c.arguments))
-                            .apply { c.extra?.let { x -> runCatching { put("extra_content", JSONObject(x)) } } }
+                            .apply { c.extra?.let { x -> runCatching { JSONObject(x) }.getOrNull() }?.takeIf { !it.has(AssistantAnthropic.EXTRA_KEY) }?.let { put("extra_content", it) } }
                     }))
                 t.images.isEmpty() -> o.put("content", t.text)
                 else -> o.put("content", JSONArray().apply {
@@ -165,7 +174,7 @@ object AssistantClient {
             payload.put("tools", tools)
             if (force != null) payload.put("tool_choice", JSONObject().put("type", "function").put("function", JSONObject().put("name", force)))
         }
-        val calls = java.util.TreeMap<Int, Array<String>>() // index → id, name, arguments, extra_content
+        val calls = CallSlots()
         val call = client(p, 120).newCall(
             request(p, key, "/chat/completions").header("Accept", "text/event-stream")
                 .post(payload.toString().toRequestBody(JSON)).build(),
@@ -227,7 +236,7 @@ object AssistantClient {
         } finally {
             cancel?.dispose()
         }
-        calls.values.filter { it[1].isNotBlank() }.mapIndexed { i, c -> ToolCall(c[0].ifBlank { "call_$i" }, c[1], c[2], c[3].ifBlank { null }) }
+        calls.slots.values.filter { it[1].isNotBlank() }.mapIndexed { i, c -> ToolCall(c[0].ifBlank { "call_$i" }, c[1], c[2], c[3].ifBlank { null }) }
     }
 
     /**
@@ -265,16 +274,42 @@ object AssistantClient {
             // These reason on their own and refuse the field.
             listOf("deepseek", "glm", "kimi", "minimax").any { it in model } -> Unit
             effort != null -> payload.put("reasoning_effort", effort)
-            host == "api.openai.com" || host == "generativelanguage.googleapis.com" -> payload.put("reasoning_effort", "none")
+            host == "api.openai.com" -> payload.put("reasoning_effort", "none")
+            // Only the lighter Gemini models can stop reasoning; the rest refuse "none".
+            host == GOOGLE_HOST -> payload.put("reasoning_effort", if ("flash" in model && "gemini-3" !in model) "none" else "low")
             "volces" in host || "ark." in host || "seed-" in model || "doubao" in model -> payload.put("reasoning_effort", "minimal")
         }
     }
 
+    /** Tool calls being assembled: slot → id, name, arguments, extra_content. */
+    private class CallSlots {
+        val slots = java.util.TreeMap<Int, Array<String>>()
+        private val byId = HashMap<String, Int>()
+        private var last = -1
+
+        /**
+         * Pieces name their call by index; some services omit it and send each call
+         * on its own, so a new id opens a new call and a piece without one continues the last.
+         */
+        fun slotOf(c: JSONObject): Array<String> {
+            val id = c.optString("id").takeIf { it.isNotBlank() && it != "null" }
+            val at = when {
+                c.has("index") -> c.optInt("index")
+                id != null -> byId.getOrPut(id) { (slots.keys.maxOrNull() ?: -1) + 1 }
+                last >= 0 -> last
+                else -> 0
+            }
+            id?.let { byId[it] = at }
+            last = at
+            return slots.getOrPut(at) { arrayOf("", "", "", "") }
+        }
+    }
+
     /** Tool calls arrive in pieces: an index, then the name, then the arguments bit by bit. */
-    private fun addCalls(acc: java.util.TreeMap<Int, Array<String>>, a: JSONArray, onStart: (String) -> Unit) {
+    private fun addCalls(acc: CallSlots, a: JSONArray, onStart: (String) -> Unit) {
         for (i in 0 until a.length()) {
             val c = a.optJSONObject(i) ?: continue
-            val slot = acc.getOrPut(c.optInt("index", i)) { arrayOf("", "", "", "") }
+            val slot = acc.slotOf(c)
             c.optString("id").takeIf { it.isNotBlank() && it != "null" }?.let { slot[0] = it }
             c.optJSONObject("extra_content")?.let { slot[3] = it.toString() }
             val f = c.optJSONObject("function") ?: continue

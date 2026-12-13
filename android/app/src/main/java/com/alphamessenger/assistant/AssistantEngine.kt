@@ -782,10 +782,11 @@ class AssistantEngine @Inject constructor(
      */
     private fun forModel(text: String): String =
         THEME_LINK_ANY.replace(text) { m ->
-            val name = com.alphamessenger.ui.theme.CustomTheme.fromLink(m.value)?.let { t ->
-                t.name + if (t.pattern != null) ", with a chat pattern" else ""
-            } ?: "?"
-            "[theme card shown to the user: \"$name\", made with the propose_theme tool; the user applies it from the card]"
+            val t = com.alphamessenger.ui.theme.CustomTheme.fromLink(m.value)
+                ?: return@replace "[theme card shown to the user, made with the propose_theme tool]"
+            // Its values let a later "change that theme" become a new call with only the asked changes.
+            "[theme card shown to the user: \"${t.name}\", made with the propose_theme tool; the user applies it from the card. " +
+                "Its propose_theme values: ${AssistantTools.themeArgs(t)}]"
         }
 
     private fun systemText(p: AssistantProfile, owner: AssistantProfile): String = buildString {
@@ -814,6 +815,8 @@ class AssistantEngine @Inject constructor(
             append("and, when the idea calls for it, the bubbles' corners and tail, the message text size and the glass of the chat's bars. ")
             append("Keep text readable: light text on dark backgrounds and the reverse; the pattern a quiet texture, not a poster. ")
             append("Never type alpha://theme/ links yourself: hand-made ones break. Each new request for a theme is a new propose_theme call. Theme and pattern names are always in English (they are shared across languages); talk to the user in their language as usual.")
+            append(" To change a theme (one of your cards or the one in use), call propose_theme with its values, changing only what the user asked; keep its name.")
+            com.alphamessenger.ui.theme.ActiveTheme.custom?.let { append("\nThe user's own theme in use now: ").append(AssistantTools.themeArgs(it)) }
         }
         if (AssistantPerm.CONNECTION in p.perms) {
             append("\n\nYou may check the relays (check_relays) and offer changes (propose_relay_changes). ")

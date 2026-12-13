@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import com.alphamessenger.R
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import com.alphamessenger.data.AlphaCoreRepository
 import com.alphamessenger.data.MediaVault
 import org.json.JSONArray
@@ -436,6 +437,38 @@ object AssistantTools {
     private fun mediaFile(ctx: Context, prefix: String, ext: String): File =
         File(ctx.filesDir, "assistant_media").apply { mkdirs() }.let { File(it, "${prefix}_${System.currentTimeMillis()}.$ext") }
 
+    /** A theme as propose_theme arguments, so the model can offer it again with changes. */
+    fun themeArgs(t: com.alphamessenger.ui.theme.CustomTheme): String = JSONObject().apply {
+        fun hex(c: Color) = String.format("#%06X", c.toArgb() and 0xFFFFFF)
+        put("name", t.name).put("dark", !t.isLight).put("tint", t.tint)
+        put("accent", hex(t.accent)).put("outgoing", hex(t.out1))
+        if (t.gradient) put("outgoing2", hex(t.out2))
+        t.incoming?.let { put("incoming", hex(it)) }
+        t.background?.let { put("background", hex(it)) }
+        t.background2?.let { put("background2", hex(it)) }
+        t.panels?.let { put("panels", hex(it)) }
+        t.tick?.let { put("ticks", hex(it)) }
+        t.pattern?.let { p ->
+            val icons = p.items.mapNotNull { it.motif }.distinct().take(14)
+            if (p.items.isEmpty()) put("figures", false)
+            else {
+                if (icons.isNotEmpty()) put("icons", JSONArray(icons))
+                put("fill_style", p.fx.name.lowercase())
+            }
+        }
+        t.style?.let { s ->
+            s.radius?.let { put("bubble_corners", it.toDouble()) }
+            s.tailBottom?.let { put("bubble_tail", if (it) "bottom" else "top") }
+            s.textScale?.let { put("text_size", it.toDouble()) }
+            s.glass?.let { put("glass", it) }
+            s.floating?.let { put("floating_bars", it) }
+            s.blur?.let { put("glass_blur", it.toDouble()) }
+            s.panelOpacity?.let { put("panel_opacity", it.toDouble()) }
+            s.haze?.let { put("edge_haze", it.toDouble()) }
+            s.menuOpacity?.let { put("menu_opacity", it.toDouble()) }
+        }
+    }.toString()
+
     /** Whether a propose_theme call's arguments make a theme (for the model check). */
     fun themeArgsOk(json: String): Boolean = runCatching { themeOf(JSONObject(json)) != null }.getOrDefault(false)
 
@@ -451,7 +484,7 @@ object AssistantTools {
             out1 = out, out2 = c("outgoing2") ?: out,
             incoming = c("incoming"), background = c("background"), background2 = c("background2"),
             panels = c("panels"), tick = c("ticks") ?: c("tick"),
-        ).let { t -> a.num("tint")?.let { t.copy(tint = it.toInt().coerceIn(0, 100)) } ?: t }
+        ).let { t -> a.num("tint")?.let { t.copy(tint = it.toInt().coerceIn(0, 100)) } ?: t }.withOwnTextInTone()
     }
 
     /** A colour as models write it: #RGB, #RRGGBB, #RRGGBBAA (alpha dropped), with or without #, or rgb(r, g, b). */
@@ -489,7 +522,7 @@ object AssistantTools {
         "name" to str("Short theme name in English (1-3 words, e.g. \"Coffee Night\"), whatever language the chat is in: themes are shared with people of every language."),
         "dark" to bool("A dark theme (light text) or a light one."),
         "accent" to str("Accent colour: buttons, links, switches, badges, #RRGGBB."),
-        "outgoing" to str("Own message bubbles, #RRGGBB."),
+        "outgoing" to str("Own message bubbles, #RRGGBB. Its text has the theme's tone (light in dark themes, dark in light ones): keep it deep enough in a dark theme, pale enough in a light one; it is shaded to fit otherwise."),
         "outgoing2" to str("Second colour of own bubbles for a gradient, #RRGGBB (optional)."),
         "incoming" to str("Other people's bubbles, #RRGGBB (optional; text on it is kept readable)."),
         "background" to str("Chat and screen background, #RRGGBB."),

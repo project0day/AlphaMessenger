@@ -289,10 +289,9 @@ Pas de serveur — le transport passe par des relais Nostr.</string>
     <string name="theme_sample_name">Michael</string>
     <string name="common_online">en ligne</string>
     <string name="common_today">Aujourd\'hui</string>
-    <string name="theme_msg_1">Salut ! Ça va ? 👋</string>
-    <string name="theme_msg_2">Salut ! Tout va bien 😊</string>
-    <string name="theme_msg_3">Ça fait longtemps !</string>
-    <string name="theme_msg_4">Oui, il faut qu\'on se voie ! 🎉</string>
+    <string name="theme_msg_1">Tu as reçu les photos du voyage ?</string>
+    <string name="theme_msg_2">Oui, elles sont superbes. Celle du lac est ma préférée.</string>
+    <string name="theme_msg_4">On regarde le reste samedi.</string>
     <string name="theme_input_hint">Message...</string>
     <string name="media_kind_photo">Photos</string>
     <string name="media_kind_video">Vidéo</string>

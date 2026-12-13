@@ -110,6 +110,11 @@ private enum class ModelFilter { ALIVE, SILENT, ALL }
 private val OK_GREEN = Color(0xFF34C759)
 private val SLOW_AMBER = Color(0xFFE0C25A)
 private const val SHOWN = 8
+/** Services with their own protocol or address quirks, one tap to fill in. */
+private val PROVIDERS = listOf(
+    "Anthropic" to "https://api.anthropic.com/v1",
+    "Google Gemini" to "https://generativelanguage.googleapis.com/v1beta/openai",
+)
 
 /**
  * The profile's service, open on the page: whether it answers, its address and
@@ -169,6 +174,11 @@ internal fun AssistantServiceBlock(
     OptionGroup {
         StatusBanner(probe, probeMs, probing, models.size, alive.takeIf { known.isNotEmpty() }, onProbe)
         InlineField(stringResource(R.string.assistant_endpoint_short), endpoint, onEndpoint, "https://api.example.com/v1", KeyboardType.Uri, secret = false)
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PROVIDERS.forEach { (label, url) ->
+                FilterChip(label, null, address.trimEnd('/') == url) { onEndpoint(url) }
+            }
+        }
         HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = cs.alphaBorder)
         InlineField(stringResource(R.string.assistant_key), key, onKey, "sk-…", KeyboardType.Password, secret = true)
     }

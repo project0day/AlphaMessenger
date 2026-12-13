@@ -112,7 +112,11 @@ private fun Modifier.bubbleShellOf(
  * directly is rasterized into a mask on the CPU, and on a bubble several screens tall that
  * mask was rebuilt and uploaded every scroll frame. Such a bubble is painted as its two
  * short end bands (small paths the GPU keeps cached) and its straight middle as a plain
- * rectangle, cut on whole pixels so no seam shows. The outline itself is unchanged.
+ * rectangle. The outline itself is unchanged.
+ *
+ * Under the overscroll stretch a cut lands between pixels and both edges blend with the
+ * background: a hairline. So only bubbles tall enough to need it are cut, and an opaque
+ * middle reaches under the bands (a translucent one cannot overlap without a darker strip).
  */
 private fun Modifier.bubblePaint(shape: Shape, brush: androidx.compose.ui.graphics.Brush): Modifier = drawWithCache {
     val outline = shape.createOutline(size, layoutDirection, this)
@@ -122,9 +126,11 @@ private fun Modifier.bubblePaint(shape: Shape, brush: androidx.compose.ui.graphi
     val caps = (shape as? com.alphamessenger.ui.chat.BubbleShape)?.capHeights(size, this)
     val top = caps?.let { kotlin.math.ceil(it.first) } ?: 0f
     val bottom = caps?.let { kotlin.math.floor(size.height - it.second) } ?: 0f
-    if (outline !is androidx.compose.ui.graphics.Outline.Generic || caps == null || bottom - top < size.height / 2f) {
+    val opaque = (brush as? androidx.compose.ui.graphics.SolidColor)?.value?.alpha == 1f
+    if (outline !is androidx.compose.ui.graphics.Outline.Generic || caps == null || size.height < SPLIT_PX) {
         return@drawWithCache onDrawBehind { drawOutline(outline, paint) }
     }
+    val overlap = if (opaque) 1f else 0f
     fun band(from: Float, to: Float) = androidx.compose.ui.graphics.Path().apply {
         op(
             outline.path,
@@ -136,11 +142,18 @@ private fun Modifier.bubblePaint(shape: Shape, brush: androidx.compose.ui.graphi
     val tail = band(bottom, size.height)
     val middle = band(top, bottom).getBounds()
     onDrawBehind {
+        drawRect(
+            paint,
+            androidx.compose.ui.geometry.Offset(middle.left, middle.top - overlap),
+            androidx.compose.ui.geometry.Size(middle.width, middle.height + 2 * overlap),
+        )
         drawPath(head, paint)
-        drawRect(paint, middle.topLeft, middle.size)
         drawPath(tail, paint)
     }
 }
+
+/** Below this height a bubble is one path, as the GPU draws it cheaply; only taller ones paid for a mask each frame. */
+private const val SPLIT_PX = 1600f
 
 /**
  * Clips what is drawn to [shape] without a clipping layer. A layer clip also

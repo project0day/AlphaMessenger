@@ -289,10 +289,9 @@ in the device settings at any time.</string>
     <string name="theme_sample_name">Michael</string>
     <string name="common_online">online</string>
     <string name="common_today">Today</string>
-    <string name="theme_msg_1">Hi! How are you? 👋</string>
-    <string name="theme_msg_2">Hi! All great 😊</string>
-    <string name="theme_msg_3">Long time no talk!</string>
-    <string name="theme_msg_4">Yes, let\'s meet up! 🎉</string>
+    <string name="theme_msg_1">Did you get the photos from the trip?</string>
+    <string name="theme_msg_2">Yes, they look great. The one by the lake is my favourite.</string>
+    <string name="theme_msg_4">Let\'s go through the rest on Saturday.</string>
     <string name="theme_input_hint">Message...</string>
     <string name="media_kind_photo">Photos</string>
     <string name="media_kind_video">Video</string>

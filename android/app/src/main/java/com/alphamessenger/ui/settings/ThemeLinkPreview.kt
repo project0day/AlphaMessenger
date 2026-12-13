@@ -111,7 +111,7 @@ private val MOCK_TIMES = listOf("14:24", "13:02", "12:40", "11:15", "09:30", "08
 /** The main screen in [scheme]: a title bar, a few chats and the tab bar. */
 @Composable
 private fun ChatListMock(scheme: AlphaColorScheme) {
-    val messages = listOf(R.string.theme_msg_1, R.string.theme_msg_2, R.string.theme_msg_3, R.string.theme_msg_4).map { stringResource(it) }
+    val messages = listOf(R.string.theme_msg_1, R.string.theme_msg_2, R.string.preview_voice, R.string.theme_msg_4).map { stringResource(it) }
     Column(
         Modifier.fillMaxSize().shadow(8.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(scheme.bgPrimary),
     ) {

@@ -107,7 +107,7 @@ data class AssistantError(
         }
 
         /** Some services echo the key back in their errors: never store it. */
-        fun redact(s: String): String = s.replace(Regex("(sk|key|pk|rk)-[A-Za-z0-9_\\-]{6,}"), "•••")
+        fun redact(s: String): String = s.replace(Regex("(sk|key|pk|rk)-[A-Za-z0-9_\\-]{6,}|AIza[A-Za-z0-9_\\-]{20,}"), "•••")
     }
 }
 
