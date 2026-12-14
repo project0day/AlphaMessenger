@@ -194,6 +194,27 @@ class ThemeViewModel @Inject constructor(
         }
     }
 
+    /** The day and the night theme as kept ("v:<variant>" or "c:<id>"; "" = the default one). */
+    val pairKeys: StateFlow<Pair<String, String>> = dataStore.data
+        .map { it[KEY_DAY_THEME].orEmpty() to it[KEY_NIGHT_THEME].orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "" to "")
+
+    /** Choose the day or the night theme; while the device's mode is followed, the one in use changes with it. */
+    fun setPairTheme(night: Boolean, key: String) {
+        viewModelScope.launch {
+            dataStore.edit { prefs ->
+                prefs[if (night) KEY_NIGHT_THEME else KEY_DAY_THEME] = key
+                if (prefs[KEY_THEME_VARIANT] == null && prefs[KEY_ACTIVE_CUSTOM] == null) wearBackgroundOf(prefs, currentThemeKey(prefs))
+            }
+        }
+    }
+
+    /** Stop following the device's mode, keeping the theme in use now (an own one too). */
+    fun stopFollowingSystem() {
+        val own = activeCustom.value
+        if (own != null) useCustomTheme(own.id) else setTheme(themeVariant.value)
+    }
+
     /** Back to following the device's dark/light mode, with the theme on now kept as its kind's one. */
     fun followSystem() {
         viewModelScope.launch {

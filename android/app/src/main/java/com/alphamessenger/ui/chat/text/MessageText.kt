@@ -24,6 +24,15 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.dp
 
 /**
  * MessageText — the ONLY renderer of message text (TextRenderer).
@@ -168,6 +177,68 @@ private fun markupStyle(kind: MarkdownKind, accent: Color): SpanStyle = when (ki
         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
         background = accent.copy(alpha = 0.14f),
     )
+    // A link looks like one through its entity; a spoiler is hidden by the renderer; a quote is a block.
+    MarkdownKind.LINK, MarkdownKind.SPOILER, MarkdownKind.QUOTE -> SpanStyle()
+}
+
+/** Links written as [words](address) become link entities over their words; found ones under them give way. */
+private fun withTextLinks(found: List<TextEntity>, spans: List<Markup.Span>): List<TextEntity> {
+    val links = spans.filter { it.kind == MarkdownKind.LINK && it.arg != null }
+    if (links.isEmpty()) return found
+    val kept = found.filter { e -> links.none { it.start < e.end && e.start < it.end } }
+    return (kept + links.map { TextEntity.Url(it.start, it.end, it.arg!!) }).sortedBy { it.start }
+}
+
+/** Specks over hidden spoiler text, drifting while [time] runs. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSpoilerDust(
+    path: androidx.compose.ui.graphics.Path,
+    color: Color,
+    time: Float,
+    cover: Color?,
+) {
+    val b = path.getBounds()
+    if (b.isEmpty) return
+    clipPath(path) {
+        if (cover != null) drawRect(cover, b.topLeft, b.size)
+        val step = 3.2f * density
+        val count = ((b.width * b.height) / (step * step)).toInt().coerceIn(8, 900)
+        val r = 0.75f * density
+        val drift = 1.6f * density
+        for (i in 0 until count) {
+            // A fixed scatter per speck; only its wobble and twinkle follow the clock.
+            val h1 = ((i * 0.618034f) % 1f)
+            val h2 = ((i * 0.754878f + 0.31f) % 1f)
+            val h3 = ((i * 0.569840f + 0.17f) % 1f)
+            val x = b.left + h1 * b.width + kotlin.math.sin(time * (0.8f + h3) + i) * drift
+            val y = b.top + h2 * b.height + kotlin.math.cos(time * (0.7f + h1) + i * 1.3f) * drift
+            val a = 0.25f + 0.75f * kotlin.math.abs(kotlin.math.sin(time * (1.1f + h2) + h3 * 6.28f))
+            drawCircle(color.copy(alpha = color.alpha * a), r, androidx.compose.ui.geometry.Offset(x, y))
+        }
+    }
+}
+
+private fun hasPictureChars(s: String): Boolean = s.any { Character.isSurrogate(it) || it.code in 0x2600..0x27BF }
+
+/** Quoted lines: a bar at the start and a light tint behind them. */
+@Composable
+private fun QuoteBlock(raw: String, onAccent: Boolean, color: Color, fontSize: TextUnit, lineHeight: TextUnit,
+                       selectionMode: Boolean, onEntityTap: ((TextEntity) -> Unit)?, onTextTap: (() -> Unit)?, onTextLongPress: (() -> Unit)?) {
+    val scheme = com.alphamessenger.ui.theme.AlphaTheme.colorScheme
+    val bar = remember(onAccent, scheme.accent, scheme.msgIn, color) { linkColorOn(if (onAccent) scheme.accent else scheme.msgIn, color) }
+    androidx.compose.foundation.layout.Row(
+        Modifier.padding(vertical = 3.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+            .background(bar.copy(alpha = 0.12f))
+            .height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+    ) {
+        androidx.compose.foundation.layout.Box(Modifier.width(3.dp).fillMaxHeight().background(bar))
+        MessageText(
+            text = raw, onAccent = onAccent, color = color, fontSize = fontSize, lineHeight = lineHeight,
+            selectionMode = selectionMode, onEntityTap = onEntityTap,
+            onTextTap = onTextTap, onTextLongPress = onTextLongPress,
+            modifier = Modifier.padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+        )
+    }
 }
 
 /**
@@ -224,6 +295,9 @@ fun MessageText(
                     selectionMode = selectionMode, onEntityTap = onEntityTap,
                     onTextTap = onTextTap, onTextLongPress = onTextLongPress,
                 ) }
+                is Markup.Block.Quote -> QuoteBlock(
+                    b.raw, onAccent, color, fontSize, lineHeight, selectionMode, onEntityTap, onTextTap, onTextLongPress,
+                )
                 is Markup.Block.Code -> CodeBlockView(
                     lang = b.lang, code = b.code,
                     accent = accent,
@@ -237,17 +311,26 @@ fun MessageText(
     val parsed = remember(text) { Markup.parse(text) }
     val cut = remember(parsed.text, previewChars) { if (onReadMore == null) null else previewCut(parsed.text, previewChars) }
     val shown = if (cut == null) parsed.text else parsed.text.substring(0, cut)
-    val entities = remember(shown) { TextParser.parse(shown) }
+    val spansShown = remember(parsed, cut) {
+        if (cut == null) parsed.spans else parsed.spans.filter { it.start < cut }.map { it.copy(end = minOf(it.end, cut)) }
+    }
+    val entities = remember(shown, spansShown) { withTextLinks(TextParser.parse(shown), spansShown) }
+    // Spoilers stay hidden until tapped; selecting text shows them.
+    var revealed by remember(text) { mutableStateOf(false) }
+    val hidden = if (revealed || selectionMode) emptyList() else spansShown.filter { it.kind == MarkdownKind.SPOILER }
     // Links and hashtags in a colour that reads on THIS bubble.
     val scheme = com.alphamessenger.ui.theme.AlphaTheme.colorScheme
     val linkColor = remember(onAccent, scheme.accent, scheme.msgIn, color) {
         linkColorOn(if (onAccent) scheme.accent else scheme.msgIn, color)
     }
     val readMore = androidx.compose.ui.res.stringResource(com.alphamessenger.R.string.chat_read_more)
-    val annotatedWhole = remember(text, linkColor, cut, readMore, highlight) {
-        val spans = if (cut == null) parsed.spans
-            else parsed.spans.filter { it.start < cut }.map { it.copy(end = minOf(it.end, cut)) }
-        val body = buildMessageAnnotated(shown, entities, linkColor, spans, highlight)
+    val annotatedWhole = remember(text, linkColor, cut, readMore, highlight, hidden.isEmpty()) {
+        val body = buildMessageAnnotated(shown, entities, linkColor, spansShown, highlight).let { b ->
+            if (hidden.isEmpty()) b else buildAnnotatedString {
+                append(b)
+                for (s in hidden) addStyle(SpanStyle(color = Color.Transparent, textDecoration = TextDecoration.None, background = Color.Transparent), s.start, s.end)
+            }
+        }
         if (cut == null) body else buildAnnotatedString {
             append(body)
             append("… ")
@@ -259,6 +342,22 @@ fun MessageText(
     val fade = LocalTextFade.current
     val annotated = if (fade == null) annotatedWhole else fadeTail(annotatedWhole, fade, color)
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var dustTime by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    if (hidden.isNotEmpty()) androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) androidx.compose.runtime.withFrameNanos { dustTime = (it / 1_000_000L % 1_000_000L) / 1000f }
+    }
+    val dustCover = if (hidden.any { hasPictureChars(shown.substring(it.start, it.end)) }) {
+        val scheme2 = com.alphamessenger.ui.theme.AlphaTheme.colorScheme
+        if (onAccent) scheme2.accent else scheme2.msgIn
+    } else null
+    val dust = if (hidden.isEmpty()) Modifier else Modifier.drawWithContent {
+        drawContent()
+        val layout = layoutResult ?: return@drawWithContent
+        for (s in hidden) {
+            if (s.end > layout.layoutInput.text.length) continue
+            drawSpoilerDust(layout.getPathForRange(s.start, s.end), color, dustTime, dustCover)
+        }
+    }
 
     val baseStyle = TextStyle(
         color = color,
@@ -300,6 +399,7 @@ fun MessageText(
         val nowLongPress by androidx.compose.runtime.rememberUpdatedState(onTextLongPress)
         val nowEntityTap by androidx.compose.runtime.rememberUpdatedState(tapEntity)
         val nowEntities by androidx.compose.runtime.rememberUpdatedState(entities)
+        val nowHidden by androidx.compose.runtime.rememberUpdatedState(hidden)
         // Normal mode: clickable entities. A link tap is intercepted here
         // and never reaches Bubble; a plain-text tap passes to Bubble.
         Text(
@@ -311,12 +411,16 @@ fun MessageText(
                 layoutResult = res
                 onTextLayout(res)
             },
-            modifier = modifier.pointerInput(Unit) {
+            modifier = modifier.then(dust).pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { pos ->
                         val text = nowAnnotated
                         val layout = layoutResult
                         val offset = layout?.getOffsetForPosition(pos) ?: -1
+                        if (offset >= 0 && nowHidden.any { offset >= it.start && offset < it.end }) {
+                            revealed = true
+                            return@detectTapGestures
+                        }
                         // "Read more" sits last: a tap past its final letter still counts.
                         val readMoreHit = offset >= 0 && text.getStringAnnotations(READ_MORE_TAG, 0, text.length)
                             .any { offset >= it.start && offset <= it.end }

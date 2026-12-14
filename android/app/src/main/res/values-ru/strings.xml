@@ -2201,6 +2201,8 @@ Nostr используется как транспорт.</string>
     <string name="appearance_more">Ещё</string>
     <string name="appearance_looks_hint">Оформление от админов, свои темы чатов</string>
     <string name="appearance_bg_note">Фон запоминается в теме, которая включена сейчас, и возвращается вместе с ней.</string>
+    <string name="appearance_to_day">Переключиться на дневную тему</string>
+    <string name="appearance_to_night">Переключиться на ночную тему</string>
     <string name="theme_editor_delete">Удалить тему</string>
     <string name="theme_editor_bad_out">Текст на ваших сообщениях читается плохо — возьмите цвет темнее или светлее</string>
     <string name="theme_auto">Авто</string>
@@ -2445,6 +2447,15 @@ Nostr используется как транспорт.</string>
     <string name="format_strike">Зачёркнутый</string>
     <string name="format_underline">Подчёркнутый</string>
     <string name="format_code_block">Блок кода</string>
+    <string name="format_spoiler">Спойлер</string>
+    <string name="format_link">Ссылка</string>
+    <string name="format_quote">Цитата</string>
+    <string name="format_regular">Обычный</string>
+    <string name="format_link_title">Добавить ссылку</string>
+    <string name="format_link_hint">Выделенные слова будут открывать этот адрес.</string>
+    <string name="format_link_address">Адрес</string>
+    <string name="format_link_remove">Убрать ссылку</string>
+    <string name="format_link_invalid">Введите веб-адрес, начинающийся с http:// или https://</string>
     <string name="code_copy">Копировать</string>
     <string name="code_copied">Скопировано</string>
     <string name="code_label">код</string>

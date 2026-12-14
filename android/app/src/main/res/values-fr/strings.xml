@@ -2177,6 +2177,8 @@ Nostr sert de transport.</string>
     <string name="appearance_more">Plus</string>
     <string name="appearance_looks_hint">Apparence définie par les administrateurs, vos thèmes de discussion</string>
     <string name="appearance_bg_note">Le fond est gardé par le thème en cours et revient avec lui.</string>
+    <string name="appearance_to_day">Passer au thème de jour</string>
+    <string name="appearance_to_night">Passer au thème de nuit</string>
     <string name="theme_editor_delete">Supprimer le thème</string>
     <string name="theme_editor_bad_out">Le texte de vos messages est peu lisible : choisissez une couleur plus sombre ou plus claire</string>
     <string name="theme_auto">Auto</string>
@@ -2416,6 +2418,15 @@ Nostr sert de transport.</string>
     <string name="format_strike">Barré</string>
     <string name="format_underline">Souligné</string>
     <string name="format_code_block">Bloc de code</string>
+    <string name="format_spoiler">Spoiler</string>
+    <string name="format_link">Lien</string>
+    <string name="format_quote">Citation</string>
+    <string name="format_regular">Normal</string>
+    <string name="format_link_title">Ajouter un lien</string>
+    <string name="format_link_hint">Les mots sélectionnés ouvriront cette adresse.</string>
+    <string name="format_link_address">Adresse</string>
+    <string name="format_link_remove">Retirer le lien</string>
+    <string name="format_link_invalid">Saisissez une adresse web commençant par http:// ou https://</string>
     <string name="code_copy">Copier</string>
     <string name="code_copied">Copié</string>
     <string name="code_label">code</string>

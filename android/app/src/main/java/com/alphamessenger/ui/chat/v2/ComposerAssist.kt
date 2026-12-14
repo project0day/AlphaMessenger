@@ -18,6 +18,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,7 +57,7 @@ fun insertMention(v: TextFieldValue, at: Int, c: MentionCandidate): TextFieldVal
     val cursor = v.selection.start
     val ins = "@${c.token} "
     val text = v.text.substring(0, at) + ins + v.text.substring(cursor)
-    return TextFieldValue(text, TextRange(at + ins.length))
+    return v.edited(text, TextRange(at + ins.length))
 }
 
 /** The formatting entries of every selection menu, in their order. */
@@ -63,16 +66,83 @@ val COMPOSER_FORMATS = listOf(
     MarkdownKind.STRIKETHROUGH, MarkdownKind.CODE, MarkdownKind.CODE_BLOCK,
 )
 
+/** The styles of the platform field's "Formatting" menu, in their order. */
+val FIELD_FORMATS = listOf(
+    MarkdownKind.BOLD, MarkdownKind.ITALIC, MarkdownKind.UNDERLINE, MarkdownKind.STRIKETHROUGH,
+    MarkdownKind.CODE, MarkdownKind.SPOILER, MarkdownKind.QUOTE, MarkdownKind.CODE_BLOCK, MarkdownKind.LINK,
+)
+
+private fun formatLabel(kind: MarkdownKind): Int = when (kind) {
+    MarkdownKind.BOLD -> com.alphamessenger.R.string.format_bold
+    MarkdownKind.ITALIC -> com.alphamessenger.R.string.format_italic
+    MarkdownKind.UNDERLINE -> com.alphamessenger.R.string.format_underline
+    MarkdownKind.STRIKETHROUGH -> com.alphamessenger.R.string.format_strike
+    MarkdownKind.CODE -> com.alphamessenger.R.string.format_mono
+    MarkdownKind.CODE_BLOCK -> com.alphamessenger.R.string.format_code_block
+    MarkdownKind.SPOILER -> com.alphamessenger.R.string.format_spoiler
+    MarkdownKind.LINK -> com.alphamessenger.R.string.format_link
+    MarkdownKind.QUOTE -> com.alphamessenger.R.string.format_quote
+}
+
 @Composable
-fun composerFormatLabels(): List<String> = COMPOSER_FORMATS.map {
-    androidx.compose.ui.res.stringResource(
-        when (it) {
-            MarkdownKind.BOLD -> com.alphamessenger.R.string.format_bold
-            MarkdownKind.ITALIC -> com.alphamessenger.R.string.format_italic
-            MarkdownKind.UNDERLINE -> com.alphamessenger.R.string.format_underline
-            MarkdownKind.STRIKETHROUGH -> com.alphamessenger.R.string.format_strike
-            MarkdownKind.CODE -> com.alphamessenger.R.string.format_mono
-            MarkdownKind.CODE_BLOCK -> com.alphamessenger.R.string.format_code_block
+fun composerFormatLabels(): List<String> = COMPOSER_FORMATS.map { androidx.compose.ui.res.stringResource(formatLabel(it)) }
+
+@Composable
+fun fieldFormatLabels(): List<String> = FIELD_FORMATS.map { androidx.compose.ui.res.stringResource(formatLabel(it)) }
+
+/** Asks for a link's address; [onApply] gets it, or null to take the link off. */
+@Composable
+fun LinkDialog(current: String?, colors: AlphaColorScheme, onDismiss: () -> Unit, onApply: (String?) -> Unit) {
+    var url by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(current ?: "https://") }
+    val clean = url.trim()
+    val valid = Regex("""https?://[^\s()\[\]]+\.[^\s()\[\]]+""").matches(clean)
+    val focus = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSecondary,
+        title = { Text(androidx.compose.ui.res.stringResource(com.alphamessenger.R.string.format_link_title), color = colors.textPrimary) },
+        text = {
+            Column {
+                Text(androidx.compose.ui.res.stringResource(com.alphamessenger.R.string.format_link_hint), color = colors.textSecondary, fontSize = 14.sp)
+                Spacer(Modifier.height(12.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    singleLine = true,
+                    label = { Text(androidx.compose.ui.res.stringResource(com.alphamessenger.R.string.format_link_address)) },
+                    isError = clean.length > 8 && !valid,
+                    supportingText = if (clean.length > 8 && !valid) {
+                        { Text(androidx.compose.ui.res.stringResource(com.alphamessenger.R.string.format_link_invalid)) }
+                    } else null,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                    ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (valid) onApply(clean) }),
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = colors.textPrimary, unfocusedTextColor = colors.textPrimary,
+                        focusedBorderColor = colors.accent, focusedLabelColor = colors.accent, cursorColor = colors.accent,
+                        unfocusedBorderColor = colors.textMuted, unfocusedLabelColor = colors.textMuted,
+                    ),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = { onApply(clean) }, enabled = valid) {
+                Text(androidx.compose.ui.res.stringResource(com.alphamessenger.R.string.common_ok), color = if (valid) colors.accent else colors.textMuted)
+            }
+        },
+        dismissButton = {
+            Row {
+                if (current != null) androidx.compose.material3.TextButton(onClick = { onApply(null) }) {
+                    Text(androidx.compose.ui.res.stringResource(com.alphamessenger.R.string.format_link_remove), color = colors.danger)
+                }
+                androidx.compose.material3.TextButton(onClick = onDismiss) {
+                    Text(androidx.compose.ui.res.stringResource(com.alphamessenger.R.string.common_cancel), color = colors.textSecondary)
+                }
+            }
         },
     )
 }
@@ -282,16 +352,16 @@ internal fun TextFieldValue.insert(text: String): TextFieldValue {
     val start = minOf(selection.start, selection.end).coerceIn(0, this.text.length)
     val end = maxOf(selection.start, selection.end).coerceIn(0, this.text.length)
     val updated = this.text.substring(0, start) + text + this.text.substring(end)
-    return TextFieldValue(updated, TextRange(start + text.length))
+    return edited(updated, TextRange(start + text.length))
 }
 
 /** Delete the character before the caret (or the selection), like ⌫ on the emoji panel. */
 internal fun TextFieldValue.backspace(): TextFieldValue {
     val start = minOf(selection.start, selection.end).coerceIn(0, text.length)
     val end = maxOf(selection.start, selection.end).coerceIn(0, text.length)
-    if (start != end) return TextFieldValue(text.substring(0, start) + text.substring(end), TextRange(start))
+    if (start != end) return edited(text.substring(0, start) + text.substring(end), TextRange(start))
     if (start == 0) return this
     // An emoji is several code units: deleting them one by one would leave half a character.
     val prev = text.offsetByCodePoints(start, -1)
-    return TextFieldValue(text.substring(0, prev) + text.substring(start), TextRange(prev))
+    return edited(text.substring(0, prev) + text.substring(start), TextRange(prev))
 }

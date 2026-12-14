@@ -18,6 +18,8 @@ import android.widget.EditText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
@@ -112,14 +114,30 @@ class ComposerEditText(context: Context, attrs: AttributeSet?) : EditText(contex
     override fun focusSearch(direction: Int): android.view.View? =
         if (direction == FOCUS_UP || direction == FOCUS_DOWN) null else super.focusSearch(direction)
 
-    // Formatting travels as markers in the text, so pasted styling is dropped.
-    override fun onTextContextMenuItem(id: Int): Boolean =
-        super.onTextContextMenuItem(if (id == android.R.id.paste) android.R.id.pasteAsPlainText else id)
+    /** Told when styles change without a text edit (format menu, pasted styling). */
+    internal var onFormatsChanged: (() -> Unit)? = null
 
-    internal fun value() = TextFieldValue(text?.toString().orEmpty(), TextRange(selectionStart.coerceAtLeast(0), selectionEnd.coerceAtLeast(0)))
+    // Pasted styling stays where the markers can carry it; any other look is dropped.
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if (id != android.R.id.paste) return super.onTextContextMenuItem(id)
+        val from = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
+        val done = super.onTextContextMenuItem(id)
+        text?.let { it.adoptPasted(from, selectionEnd.coerceAtLeast(from), appliedColors); onFormatsChanged?.invoke() }
+        return done
+    }
+
+    internal fun value(): TextFieldValue {
+        val t = text
+        val sel = TextRange(selectionStart.coerceAtLeast(0), selectionEnd.coerceAtLeast(0))
+        return if (t == null) TextFieldValue("", sel) else styledValue(t.toString(), t.formatRuns(), sel)
+    }
 }
 
 private const val ID_FORMAT = 0x7A1000
+private const val ID_REGULAR = 0x7A1101
+
+/** A link being asked for: the range it goes on and the address already there. */
+private data class LinkAsk(val start: Int, val end: Int, val current: String?)
 
 
 /**
@@ -150,14 +168,17 @@ fun PlatformTextField(
     onField: (EditText?) -> Unit = {},
 ) {
     val density = LocalDensity.current
-    val labels = composerFormatLabels()
+    val labels = fieldFormatLabels()
+    val regularLabel = stringResource(R.string.format_regular)
+    var linkAsk by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<LinkAsk?>(null) }
+    val fieldRef = androidx.compose.runtime.remember { arrayOfNulls<ComposerEditText>(1) }
     val current = rememberUpdatedState(value)
     val edit = rememberUpdatedState(onEdit)
     val select = rememberUpdatedState(onSelect)
     val tapped = rememberUpdatedState(onTapped)
     val multiline = rememberUpdatedState(onMultiline)
     val field = rememberUpdatedState(onField)
-    val currentLabels = rememberUpdatedState(labels)
+    val currentLabels = rememberUpdatedState(labels to regularLabel)
     fun px(dp: Dp) = with(density) { dp.roundToPx() }
 
     AndroidView(
@@ -180,23 +201,51 @@ fun PlatformTextField(
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                     override fun afterTextChanged(s: Editable?) {
-                        if (!syncing && s?.toString() != current.value.text) edit.value(value())
+                        if (syncing || s == null) return
+                        val held = current.value
+                        if (s.toString() != held.text || s.formatRuns() != held.formatRuns()) edit.value(value())
                     }
                 })
+                onFormatsChanged = { if (!syncing) edit.value(value()) }
+                fieldRef[0] = this
                 // A tap, not a focus change: focus also returns on its own after a clear.
                 setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_UP) tapped.value(); false }
                 addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> if ((v as EditText).lineCount > 1) multiline.value() }
+                // The styles sit in the selection menu's overflow, next to the system entries.
                 customSelectionActionModeCallback = object : ActionMode.Callback {
-                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                        currentLabels.value.forEachIndexed { i, label ->
-                            menu.add(Menu.NONE, ID_FORMAT + i, 100 + i, label).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean = true
+                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        val (names, regularName) = currentLabels.value
+                        val shown = menu.findItem(ID_REGULAR) != null
+                        if (selectionStart == selectionEnd) {
+                            if (shown) { FIELD_FORMATS.indices.forEach { menu.removeItem(ID_FORMAT + it) }; menu.removeItem(ID_REGULAR) }
+                            return true
+                        }
+                        if (!shown) {
+                            FIELD_FORMATS.indices.forEach { i ->
+                                menu.add(Menu.NONE, ID_FORMAT + i, 50 + i, styledLabel(names.getOrElse(i) { "" }, FIELD_FORMATS[i], appliedColors)).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+                            }
+                            menu.add(Menu.NONE, ID_REGULAR, 50 + FIELD_FORMATS.size, regularName).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
                         }
                         return true
                     }
-                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
                     override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                        val kind = COMPOSER_FORMATS.getOrNull(item.itemId - ID_FORMAT) ?: return false
-                        edit.value(applyMarkup(value(), kind))
+                        val s = minOf(selectionStart, selectionEnd)
+                        val e = maxOf(selectionStart, selectionEnd)
+                        val t = text ?: return false
+                        when (val id = item.itemId) {
+                            ID_REGULAR -> { t.clearFormats(s, e, appliedColors); onFormatsChanged?.invoke() }
+                            else -> {
+                                val kind = FIELD_FORMATS.getOrNull(id - ID_FORMAT) ?: return false
+                                if (kind == MarkdownKind.LINK) {
+                                    linkAsk = LinkAsk(s, e, t.linkAt(s, e))
+                                    mode.finish()
+                                } else {
+                                    t.toggleFormat(kind, s, e, appliedColors)
+                                    onFormatsChanged?.invoke()
+                                }
+                            }
+                        }
                         return true
                     }
                     override fun onDestroyActionMode(mode: ActionMode) {}
@@ -210,7 +259,7 @@ fun PlatformTextField(
                 addView(et, android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
             }
         },
-        onRelease = { field.value(null) },
+        onRelease = { fieldRef[0] = null; field.value(null) },
         update = { holder ->
             val et = holder.getChildAt(0) as ComposerEditText
             et.isEnabled = enabled
@@ -219,7 +268,9 @@ fun PlatformTextField(
                 px(minHeight), px(maxHeight),
                 px(padding.start), px(padding.top), px(padding.end), px(padding.bottom),
             )
+            var restyle = false
             if (et.appliedColors != colors) {
+                restyle = et.appliedColors != null && value.formatRuns().isNotEmpty()
                 et.appliedColors = colors
                 et.setTextColor(colors.textPrimary.toArgb())
                 et.setHintTextColor(colors.textMuted.toArgb())
@@ -236,9 +287,11 @@ fun PlatformTextField(
                 }
             }
             val len = value.text.length
-            if (et.text?.toString() != value.text) {
+            val runs = value.formatRuns()
+            val shown = et.text
+            if (restyle || shown?.toString() != value.text || shown.formatRuns() != runs) {
                 et.syncing = true
-                et.setText(value.text)
+                et.setText(styledText(value.text, runs, colors))
                 et.setSelection(value.selection.start.coerceIn(0, len), value.selection.end.coerceIn(0, len))
                 et.syncing = false
             } else if (et.selectionStart != value.selection.start || et.selectionEnd != value.selection.end) {
@@ -248,6 +301,22 @@ fun PlatformTextField(
             }
         },
     )
+    linkAsk?.let { ask ->
+        LinkDialog(
+            current = ask.current,
+            colors = colors,
+            onDismiss = { linkAsk = null },
+            onApply = { url ->
+                linkAsk = null
+                val et = fieldRef[0] ?: return@LinkDialog
+                val t = et.text ?: return@LinkDialog
+                val s = ask.start.coerceIn(0, t.length); val e = ask.end.coerceIn(s, t.length)
+                if (url == null) t.removeFormat(MarkdownKind.LINK, s, e, et.appliedColors)
+                else t.toggleFormat(MarkdownKind.LINK, s, e, et.appliedColors, url)
+                et.onFormatsChanged?.invoke()
+            },
+        )
+    }
 }
 
 /** Inner space of a [PlatformTextField], around its text. */

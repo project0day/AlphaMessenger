@@ -65,6 +65,13 @@ fun extractFirstUrl(text: String): String? {
     return if (m.startsWith("www.", ignoreCase = true)) "https://$m" else m
 }
 
+/** The address a message's link card is for: the first link as it reads, or the first one written on words. */
+fun previewUrlOf(marked: String): String? {
+    val p = com.alphamessenger.ui.chat.text.Markup.parse(marked)
+    return extractFirstUrl(p.text)
+        ?: p.spans.firstOrNull { it.kind == com.alphamessenger.ui.chat.text.MarkdownKind.LINK }?.arg
+}
+
 /** Standard link blue used for URLs inside message text. */
 val LinkBlue = Color(0xFF53A9FF)
 

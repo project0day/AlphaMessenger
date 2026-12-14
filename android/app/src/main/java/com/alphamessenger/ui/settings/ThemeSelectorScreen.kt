@@ -49,6 +49,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -126,6 +127,9 @@ fun ThemeSelectorScreen(
     val ctx = LocalContext.current
     // Held above the editors that replace this screen for a while, so each page reopens where it was left.
     val pageScroll = remember { AppearancePage.entries.associateWith { androidx.compose.foundation.ScrollState(0) } }
+    // Above the previews and editors too: closing one comes back to the page it was opened from.
+    var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(AppearancePage.MAIN) }
+    androidx.activity.compose.BackHandler(enabled = page != AppearancePage.MAIN) { page = AppearancePage.MAIN }
 
     val currentVariant by themeViewModel.themeVariant.collectAsState()
     val msgScale by themeViewModel.messageFontScale.collectAsState()
@@ -252,9 +256,10 @@ fun ThemeSelectorScreen(
         )
     }
 
-    var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(AppearancePage.MAIN) }
-    androidx.activity.compose.BackHandler(enabled = page != AppearancePage.MAIN) { page = AppearancePage.MAIN }
     val followsSystem by themeViewModel.followsSystem.collectAsState()
+    val darkNow by themeViewModel.isDark.collectAsState()
+    // Which of the pair is being chosen: true = the night theme.
+    var pairPick by remember { mutableStateOf<Boolean?>(null) }
     // The sliders move these; the preview follows at once, the setting is written on release.
     var scale by remember(msgScale) { mutableStateOf(msgScale) }
     var radius by remember(bubbleRadius) { mutableStateOf(bubbleRadius) }
@@ -282,7 +287,8 @@ fun ThemeSelectorScreen(
                 AppearancePage.MAIN -> AppearanceHome(
                     customThemes = customThemes, activeCustom = activeCustom,
                     currentVariant = currentVariant.takeIf { activeCustom == null },
-                    presetLabels = presetLabels, wallpaper = wallpaper, followsSystem = followsSystem,
+                    presetLabels = presetLabels, wallpaper = wallpaper, followsSystem = followsSystem, dark = darkNow,
+                    onSwitchKind = { hapticTick(ctx); themeViewModel.toggleDayNight() },
                     onTheme = { openPreview(it) },
                     onNewTheme = {
                         hapticTick(ctx)
@@ -310,7 +316,7 @@ fun ThemeSelectorScreen(
                             checked = followsSystem,
                             onCheckedChange = { on ->
                                 hapticTick(ctx)
-                                if (on) themeViewModel.followSystem() else themeViewModel.setTheme(currentVariant)
+                                if (on) themeViewModel.followSystem() else themeViewModel.stopFollowingSystem()
                             },
                         )
                     }
@@ -321,16 +327,27 @@ fun ThemeSelectorScreen(
                     com.alphamessenger.ui.components.OptionGroup {
                         com.alphamessenger.ui.components.OptionRow(
                             title = stringResource(R.string.menu_light_theme), icon = AlphaIcons.Outlined.Sun,
-                            value = dayName, chevron = false,
+                            value = dayName, onClick = { hapticTick(ctx); pairPick = false },
                         )
                         com.alphamessenger.ui.components.OptionDivider()
                         com.alphamessenger.ui.components.OptionRow(
                             title = stringResource(R.string.menu_dark_theme), icon = AlphaIcons.Outlined.Moon,
-                            value = nightName, chevron = false,
+                            value = nightName, onClick = { hapticTick(ctx); pairPick = true },
                         )
                     }
                     com.alphamessenger.ui.components.OptionNote(stringResource(R.string.theme_pair_hint))
-
+                    pairPick?.let { night ->
+                        val (dayKey, nightKey) = themeViewModel.pairKeys.collectAsState().value
+                        PairThemeDialog(
+                            night = night,
+                            chosen = (if (night) nightKey else dayKey).ifEmpty {
+                                "v:" + (if (night) com.alphamessenger.ui.theme.SYSTEM_DARK_THEME else com.alphamessenger.ui.theme.SYSTEM_LIGHT_THEME).name
+                            },
+                            customThemes = customThemes, presetLabels = presetLabels,
+                            onPick = { key -> hapticTick(ctx); themeViewModel.setPairTheme(night, key); pairPick = null },
+                            onDismiss = { pairPick = null },
+                        )
+                    }
                 }
                 AppearancePage.ALL_THEMES -> {
                     // --- 2. Theme cards — Dark ---
@@ -857,6 +874,37 @@ private enum class AppearancePage(@androidx.annotation.StringRes val title: Int,
     LOOKS(R.string.look_settings_section, false),
 }
 
+/** Picks the day or the night theme of the pair: the themes of that kind, built-in, the collection's and own. */
+@Composable
+private fun PairThemeDialog(
+    night: Boolean,
+    chosen: String,
+    customThemes: List<CustomTheme>,
+    presetLabels: List<String>,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = AlphaTheme.colorScheme
+    val items = (if (night) DARK_THEMES else LIGHT_THEMES).map { "v:" + it.variant.name to it.name } +
+        CustomTheme.PRESETS.mapIndexedNotNull { i, p -> if (p.isLight != night) "c:" + p.id to presetLabels[i] else null } +
+        customThemes.filter { it.isLight != night }.map { "c:" + it.id to it.name }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgSecondary,
+        title = { Text(stringResource(if (night) R.string.menu_dark_theme else R.string.menu_light_theme), color = colors.textPrimary) },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                items.forEach { (key, name) ->
+                    com.alphamessenger.ui.components.OptionChoiceRow(name, selected = key == chosen, onClick = { onPick(key) })
+                }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel), color = colors.textMuted) }
+        },
+    )
+}
+
 /**
  * The Appearance home: the themes in one row with "Own" first, the current theme's editor,
  * then one row per page with what is set there now.
@@ -869,6 +917,9 @@ private fun AppearanceHome(
     presetLabels: List<String>,
     wallpaper: ChatWallpaper,
     followsSystem: Boolean,
+    /** The theme in use is a dark one: the row shows that kind only, as the switch below changes it. */
+    dark: Boolean,
+    onSwitchKind: () -> Unit,
     onTheme: (String) -> Unit,
     onNewTheme: () -> Unit,
     onEditCurrent: () -> Unit,
@@ -892,19 +943,26 @@ private fun AppearanceHome(
                 Spacer(Modifier.height(6.dp))
                 Text(stringResource(R.string.theme_custom_new), color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
-            customThemes.forEach { t ->
+            customThemes.filter { it.isLight != dark }.forEach { t ->
                 val scheme = remember(t) { t.scheme() }
                 ThemeMiniCard(name = t.name, scheme = scheme, selected = activeCustom?.id == t.id, currentColors = colors, onClick = { onTheme("c:" + t.id) })
             }
-            (DARK_THEMES + LIGHT_THEMES).forEach { th ->
+            (if (dark) DARK_THEMES else LIGHT_THEMES).forEach { th ->
                 val scheme = remember(th.variant) { schemeFor(th.variant) }
                 ThemeMiniCard(name = th.name, scheme = scheme, selected = th.variant == currentVariant, currentColors = colors, onClick = { onTheme("v:" + th.variant.name) })
             }
             CustomTheme.PRESETS.forEachIndexed { i, p ->
+                if (p.isLight == dark) return@forEachIndexed
                 val scheme = remember(p) { p.scheme() }
                 ThemeMiniCard(name = presetLabels[i], scheme = scheme, selected = activeCustom?.id == p.id, currentColors = colors, onClick = { onTheme("p:" + p.id) })
             }
         }
+        com.alphamessenger.ui.components.OptionDivider()
+        com.alphamessenger.ui.components.OptionRow(
+            title = stringResource(if (dark) R.string.appearance_to_day else R.string.appearance_to_night),
+            icon = if (dark) AlphaIcons.Outlined.Sun else AlphaIcons.Outlined.Moon,
+            chevron = false, onClick = onSwitchKind,
+        )
         com.alphamessenger.ui.components.OptionDivider()
         val editable = activeCustom != null
         com.alphamessenger.ui.components.OptionRow(

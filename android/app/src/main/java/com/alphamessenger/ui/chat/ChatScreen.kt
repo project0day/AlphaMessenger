@@ -202,6 +202,7 @@ import com.alphamessenger.ui.chat.v2.InputBarV2
 import com.alphamessenger.ui.chat.v2.PanelMode as PanelModeV2
 import com.alphamessenger.ui.chat.v2.bindImeInset
 import com.alphamessenger.ui.chat.v2.rememberBottomSurfaceState
+import com.alphamessenger.ui.chat.v2.marked
 import com.alphamessenger.ui.theme.AlphaColorScheme
 import com.alphamessenger.ui.theme.bgBrush
 import com.alphamessenger.ui.theme.themeBackground
@@ -2662,7 +2663,7 @@ fun ChatScreen(
     // Picked in the sheet with a caption → sent right away; the editor is one tap on a
     // picture away, not a forced step.
     val sendFromSheet: () -> Unit = {
-        val caption = pickerCaption.text.trim().takeIf { it.isNotEmpty() }
+        val caption = pickerCaption.marked().trim().takeIf { it.isNotEmpty() }
         draft.setCaption(caption)
         viewModel.setShowAttachPanel(false)
         val send = { sendDraft(caption) }
@@ -2721,7 +2722,7 @@ fun ChatScreen(
                 sendFromSheet()
             },
             onSendSilent = {
-                val caption = pickerCaption.text.trim().takeIf { it.isNotEmpty() }
+                val caption = pickerCaption.marked().trim().takeIf { it.isNotEmpty() }
                 draft.setCaption(caption)
                 viewModel.setShowAttachPanel(false)
                 schedulable { viewModel.armSilent(); sendDraft(caption) }
@@ -2729,7 +2730,7 @@ fun ChatScreen(
             // "Send later": the same time sheet, then the normal send of the set.
             onSendLongPress = {
                 pendingScheduled = {
-                    val caption = pickerCaption.text.trim().takeIf { it.isNotEmpty() }
+                    val caption = pickerCaption.marked().trim().takeIf { it.isNotEmpty() }
                     draft.setCaption(caption)
                     viewModel.setShowAttachPanel(false)
                     sendDraft(caption)
@@ -5348,7 +5349,7 @@ private fun ReplyPreview(
     /** A ready title (editing); null = "Reply to <sender>". */
     title: String? = null,
 ) {
-    val text = com.alphamessenger.ui.chat.text.Markup.plain(text)
+    val text = com.alphamessenger.ui.chat.text.Markup.preview(text)
     val detail = message?.let { replyDetail(it) } ?: text
     // A quote card at the top of the input field (not a strip of its own).
     Row(
@@ -7087,7 +7088,7 @@ private fun PinnedBar(
     onUnpin: (() -> Unit)?,
     closeLabel: String = "",
 ) {
-    val text = com.alphamessenger.ui.chat.text.Markup.plain(text)
+    val text = com.alphamessenger.ui.chat.text.Markup.preview(text)
     val pill = RoundedCornerShape(24.dp)
     Row(
         modifier = Modifier

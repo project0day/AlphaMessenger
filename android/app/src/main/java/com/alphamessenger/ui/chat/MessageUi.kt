@@ -699,7 +699,7 @@ fun List<MessageInfo>.foldToBubbles(ownId: String, labels: MessageUiLabels): Lis
                         senderId = quoted?.senderId?.takeIf { it.isNotBlank() && it != "self" && it != ownId },
                         // A quote is one plain line: the formatting markers are not its words.
                         // A fragment of the message (not its start) is marked as a quote.
-                        text = com.alphamessenger.ui.chat.text.Markup.plain(quotedText.replace(FWD_MARK, "")).take(80).let { t ->
+                        text = com.alphamessenger.ui.chat.text.Markup.preview(quotedText.replace(FWD_MARK, "")).take(80).let { t ->
                             val whole = quoted?.content?.let { com.alphamessenger.ui.chat.text.Markup.plain(it.removePrefix(FWD_MARK)).trim() }.orEmpty()
                             val part = inlineQuote?.trim().orEmpty()
                             if (part.isNotEmpty() && whole.length > part.length && !whole.startsWith(part) && whole.contains(part)) "❝ $t" else t

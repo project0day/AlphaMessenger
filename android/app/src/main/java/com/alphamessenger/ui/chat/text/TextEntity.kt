@@ -99,5 +99,5 @@ sealed class TextEntity {
     ) : TextEntity()
 }
 
-/** Inline markup kinds (skeleton). */
-enum class MarkdownKind { BOLD, ITALIC, STRIKETHROUGH, CODE, UNDERLINE, CODE_BLOCK }
+/** Markup kinds. [QUOTE] and [CODE_BLOCK] cover whole lines; [LINK] carries its address. */
+enum class MarkdownKind { BOLD, ITALIC, STRIKETHROUGH, CODE, UNDERLINE, CODE_BLOCK, SPOILER, LINK, QUOTE }

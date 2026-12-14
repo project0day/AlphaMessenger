@@ -2159,6 +2159,8 @@ Nostr is used as transport.</string>
     <string name="appearance_more">More</string>
     <string name="appearance_looks_hint">Looks set by admins, your own chat themes</string>
     <string name="appearance_bg_note">The background is kept by the theme in use and comes back with it.</string>
+    <string name="appearance_to_day">Switch to day theme</string>
+    <string name="appearance_to_night">Switch to night theme</string>
     <string name="theme_editor_delete">Delete theme</string>
     <string name="theme_editor_bad_out">Text on your messages is hard to read — pick a darker or lighter colour</string>
     <string name="theme_auto">Auto</string>
@@ -2393,6 +2395,15 @@ Nostr is used as transport.</string>
     <string name="format_strike">Strikethrough</string>
     <string name="format_underline">Underline</string>
     <string name="format_code_block">Code block</string>
+    <string name="format_spoiler">Spoiler</string>
+    <string name="format_link">Link</string>
+    <string name="format_quote">Quote</string>
+    <string name="format_regular">Regular</string>
+    <string name="format_link_title">Add a link</string>
+    <string name="format_link_hint">The selected words will open this address.</string>
+    <string name="format_link_address">Address</string>
+    <string name="format_link_remove">Remove link</string>
+    <string name="format_link_invalid">Enter a web address starting with http:// or https://</string>
     <string name="code_copy">Copy</string>
     <string name="code_copied">Copied</string>
     <string name="code_label">code</string>

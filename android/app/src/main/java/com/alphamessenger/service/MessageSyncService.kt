@@ -877,7 +877,7 @@ class MessageSyncService : Service() {
 
     /** What a message says, as a notification shows it: no internal marker, no formatting syntax. */
     private fun notificationText(content: String): String =
-        com.alphamessenger.ui.chat.text.Markup.plain(content.removePrefix(com.alphamessenger.ui.chat.FWD_MARK))
+        com.alphamessenger.ui.chat.text.Markup.preview(content.removePrefix(com.alphamessenger.ui.chat.FWD_MARK))
 
     private fun mediaDescriptor(mj: org.json.JSONObject?): Pair<String, String> {
         if (mj == null) return "📎" to this.getString(R.string.attachment_fallback)

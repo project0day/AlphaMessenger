@@ -5,6 +5,7 @@ import com.alphamessenger.ui.icons.AlphaIcons
 import com.alphamessenger.ui.chat.v2.focusAndShowKeyboard
 import com.alphamessenger.ui.chat.v2.hideKeyboard
 import com.alphamessenger.ui.chat.v2.insert
+import com.alphamessenger.ui.chat.v2.marked
 import androidx.compose.foundation.systemGestureExclusion
 import com.alphamessenger.ui.chat.v2.backspace
 import androidx.activity.compose.BackHandler
@@ -164,7 +165,7 @@ fun MediaPreviewScreen(
 
     // The caption is stored in the set; locally only the caret and selection
     // are kept — that is input-field state, not attachment state.
-    var caption by remember { mutableStateOf(TextFieldValue(store.caption.orEmpty())) }
+    var caption by remember { mutableStateOf(com.alphamessenger.ui.chat.v2.styledFrom(store.caption.orEmpty())) }
 
     // The set was assembled by hand — silently dropping it on "back" is not
     // allowed. We ask once, only when leaving really drops it.
@@ -260,7 +261,7 @@ fun MediaPreviewScreen(
                         items.toList().forEach { d -> store.update(d.id) { it.copy(sendAsFile = true) } }
                     }
                     sending = true
-                    onSend(caption.text.trim().takeIf { it.isNotEmpty() })
+                    onSend(caption.marked().trim().takeIf { it.isNotEmpty() })
                 }
             }
             TopBar(
@@ -351,7 +352,7 @@ fun MediaPreviewScreen(
                         sendWhenPicked = true
                     } else {
                         sending = true
-                        onSend(caption.text.trim().takeIf { it.isNotEmpty() })
+                        onSend(caption.marked().trim().takeIf { it.isNotEmpty() })
                     }
                 }
             }
@@ -381,7 +382,7 @@ fun MediaPreviewScreen(
                 onMove = { from, to -> store.move(from, to) },
                 onSend = sendTap,
                 onSendSilent = onArmSilent?.let { arm -> { if (!sending) { arm(); sendTap() } } },
-                onSendLongPress = onScheduleSend?.let { cb -> { cb(caption.text.trim().takeIf { it.isNotEmpty() }) } },
+                onSendLongPress = onScheduleSend?.let { cb -> { cb(caption.marked().trim().takeIf { it.isNotEmpty() }) } },
                 // The originals go as files: no compression, no edits.
                 onSendUncompressed = {
                     if (!sending) {

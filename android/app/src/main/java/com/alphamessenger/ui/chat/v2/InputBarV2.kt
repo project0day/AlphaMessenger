@@ -148,8 +148,9 @@ fun InputBarV2(
 ) {
     // Mirror the external String `value` into the persistent TextFieldValue.
     LaunchedEffect(value) {
-        if (value != state.textFieldValue.text) {
-            state.textFieldValue = TextFieldValue(value, TextRange(value.length))
+        // The chat holds the marked text; the field shows it styled.
+        if (value != state.textFieldValue.marked()) {
+            state.textFieldValue = styledFrom(value)
         }
     }
 
@@ -337,7 +338,8 @@ fun InputBarV2(
                 val tfv = state.textFieldValue
                 fun replace(v: TextFieldValue) {
                     state.textFieldValue = v
-                    if (v.text != value) onValueChange(v.text)
+                    val marked = v.marked()
+                    if (marked != value) onValueChange(marked)
                 }
                 val mention = if (enabled && mentionCandidates.isNotEmpty()) mentionQuery(tfv) else null
                 val matches = mention?.let { (_, q) ->

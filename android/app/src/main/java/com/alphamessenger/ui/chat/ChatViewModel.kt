@@ -2266,7 +2266,7 @@ class ChatViewModel @Inject constructor(
     private fun refreshComposerPreview(text: String) {
         // A secret chat fetches nothing about what is typed in it; an assistant chat neither
         // (its card would upload the picture, and the service reads the link itself).
-        val url = extractFirstUrl(text)?.takeIf { linkPreviewsOn() && _uiState.value.secretOrigin.isEmpty() && !com.alphamessenger.assistant.isAssistantChat(currentChatId) }
+        val url = previewUrlOf(text)?.takeIf { linkPreviewsOn() && _uiState.value.secretOrigin.isEmpty() && !com.alphamessenger.assistant.isAssistantChat(currentChatId) }
         val st = _uiState.value
         if (url == null || url == dismissedPreviewUrl) {
             cancelComposerPreviewTask()
@@ -3533,7 +3533,7 @@ class ChatViewModel @Inject constructor(
                         // caption (card below the text). No metadata → plain text.
                         // Sending never waits on a site: only a card already built (or
                         // finishing within a moment) goes along; otherwise plain text.
-                        val url = extractFirstUrl(text)
+                        val url = previewUrlOf(text)
                         val og = when {
                             url == null || url == previewDismissedUrl || !linkPreviewsOn() -> null
                             url == readyPreviewUrl -> readyPreview?.let { card ->

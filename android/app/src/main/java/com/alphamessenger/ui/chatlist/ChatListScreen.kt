@@ -2400,7 +2400,7 @@ private fun previewTextFor(chat: ChatInfo): String {
     val forwarded = raw.startsWith(com.alphamessenger.ui.chat.FWD_MARK)
     if (forwarded) raw = raw.substring(com.alphamessenger.ui.chat.FWD_MARK.length)
     // Formatting markers are not part of what the message says.
-    raw = com.alphamessenger.ui.chat.text.Markup.plain(raw)
+    raw = com.alphamessenger.ui.chat.text.Markup.preview(raw)
     // Resolve the typed label FIRST — a photo with no caption has a blank
     // preview but should still read stringResource(R.string.media_kind_photo), not the empty-chat fallback.
     val typed = when (chat.lastMessageKind) {
