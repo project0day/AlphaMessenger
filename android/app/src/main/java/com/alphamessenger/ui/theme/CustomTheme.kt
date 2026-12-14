@@ -38,7 +38,19 @@ data class CustomTheme(
     val pattern: PatternSpec? = null,
     /** Bubbles, text and glass put on with the theme; travels last in the link, so older apps simply drop it. */
     val style: ThemeStyle? = null,
+    /** A chat background kept on this phone only (a photo, a made background); links carry [pattern] alone. */
+    val backdrop: ChatWallpaper? = null,
 ) {
+    /** The chat background the theme puts on, if it brings one. */
+    fun chatBackground(): ChatWallpaper? = backdrop ?: pattern?.let { ChatWallpaper.Pattern(it.id(), it) }
+
+    /** This theme keeping [w] as its chat background; the default background means none of its own. */
+    fun withBackground(w: ChatWallpaper): CustomTheme = when (w) {
+        is ChatWallpaper.Default -> copy(backdrop = null, pattern = null)
+        is ChatWallpaper.Pattern -> copy(backdrop = null, pattern = w.spec)
+        else -> copy(backdrop = w, pattern = null)
+    }
+
     /** Light or dark: a chosen background decides, so text always reads on it. */
     val isLight: Boolean get() = background?.let { it.luminance() > 0.45f } ?: light
 
@@ -150,13 +162,34 @@ data class CustomTheme(
         private fun styleOf(b64: String): ThemeStyle? =
             runCatching { ThemeStyle.decode(String(android.util.Base64.decode(b64, B64))) }.getOrNull()
 
-        /** Storage line for the user's own themes: the code, then "|" and the style when there is one. */
-        fun stored(t: CustomTheme): String = t.encode() + (t.style?.takeIf { !it.isEmpty }?.let { "|" + it.encode() } ?: "")
+        /**
+         * Storage line for the user's own themes: the code, "|" and the style when there is one,
+         * then tab-separated extras (p= pattern, w= background id, u= photo uri) older lines lack.
+         */
+        fun stored(t: CustomTheme): String = buildString {
+            append(t.encode())
+            t.style?.takeIf { !it.isEmpty }?.let { append('|').append(it.encode()) }
+            t.pattern?.let { append("\tp=").append(it.id()) }
+            t.backdrop?.let { b ->
+                append("\tw=").append(b.persistId())
+                if (b is ChatWallpaper.Gallery) append("\tu=").append(b.uri)
+            }
+        }
 
         fun fromStored(line: String, id: String): CustomTheme? {
-            val code = line.substringBefore('|')
-            return decode(code, id)?.copy(style = ThemeStyle.decode(line.substringAfter('|', "")))
+            val parts = line.split('\t')
+            val head = parts[0]
+            fun extra(key: String) = parts.drop(1).firstOrNull { it.startsWith("$key=") }?.substringAfter('=')
+            val backdrop = extra("w")?.let { resolveWallpaper(it, extra("u")) }?.takeIf { it !is ChatWallpaper.Default }
+            return decode(head.substringBefore('|'), id)?.copy(
+                style = ThemeStyle.decode(head.substringAfter('|', "")),
+                pattern = extra("p")?.let { PatternSpec.fromId(it) },
+                backdrop = backdrop,
+            )
         }
+
+        /** A kept theme [a] is the one a link [b] shares: all a link carries matches (a photo never travels). */
+        fun sameLook(a: CustomTheme, b: CustomTheme): Boolean = a.link() == b.link()
 
         private const val STYLE_MARK = "s"
 

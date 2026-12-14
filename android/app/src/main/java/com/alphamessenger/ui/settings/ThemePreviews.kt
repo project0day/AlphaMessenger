@@ -54,10 +54,11 @@ import com.alphamessenger.ui.theme.SystemBars
 import com.alphamessenger.ui.theme.readableOn
 
 /** One theme offered in the preview: [key] says what applying it means to the caller. */
-internal class ThemeOption(val key: String, val name: String, val scheme: AlphaColorScheme, val editable: Boolean)
-
-/** Preview chrome (top row, preview bars, the buttons) that the chat preview must leave room for. */
-private val PREVIEW_CHROME = 116.dp
+internal class ThemeOption(
+    val key: String, val name: String, val scheme: AlphaColorScheme, val editable: Boolean,
+    /** The chat background the theme brings; null = the one set now. */
+    val background: ChatWallpaper? = null,
+)
 
 /**
  * A theme tried on before it is applied: the screen wears it, a swipe goes to the
@@ -98,15 +99,12 @@ internal fun ThemePreviewPager(
                     Icon(AlphaIcons.Outlined.Edit, stringResource(R.string.common_edit), tint = current.scheme.textPrimary)
                 }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val chatHeight = (maxHeight - PREVIEW_CHROME).coerceAtLeast(160.dp)
-                HorizontalPager(pager, Modifier.fillMaxSize(), pageSpacing = 12.dp) { page ->
-                    val o = options[page]
-                    CompositionLocalProvider(LocalAlphaColorScheme provides o.scheme) {
-                        Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            LiveChatPreview(scheme = o.scheme, wallpaper = wallpaper, msgFontFactor = msgFontFactor,
-                                bubbleRadius = bubbleRadius, chatHeight = chatHeight)
-                        }
+            HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), pageSpacing = 12.dp) { page ->
+                val o = options[page]
+                CompositionLocalProvider(LocalAlphaColorScheme provides o.scheme) {
+                    Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        LiveChatPreview(scheme = o.scheme, wallpaper = o.background ?: wallpaper, msgFontFactor = msgFontFactor,
+                            bubbleRadius = bubbleRadius, chatHeight = null)
                     }
                 }
             }
@@ -156,8 +154,8 @@ internal fun WallpaperPhotoEditor(
                 }
                 Text(stringResource(R.string.wp_photo_title), color = scheme.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
-                LiveChatPreview(scheme = scheme, wallpaper = tuned, msgFontFactor = 1f, chatHeight = (maxHeight - 110.dp).coerceAtLeast(160.dp))
+            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+                LiveChatPreview(scheme = scheme, wallpaper = tuned, msgFontFactor = 1f, chatHeight = null)
             }
             Spacer(Modifier.height(8.dp))
             TuneSlider(stringResource(R.string.wp_dim), dim, 0f..80f, scheme, onChange = { dim = it })

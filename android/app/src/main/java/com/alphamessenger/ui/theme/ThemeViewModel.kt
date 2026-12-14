@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -44,6 +45,13 @@ private val KEY_DAY_THEME = stringPreferencesKey("day_theme")
 private val KEY_NIGHT_THEME = stringPreferencesKey("night_theme")
 /** The theme and style last put on by a theme ("id|style"), so it goes on once, not on every start. */
 private val KEY_STYLE_ON = stringPreferencesKey("theme_style_on")
+/**
+ * Every theme keeps its own chat background, as the reference does: built-in themes and the collection's
+ * here ("<theme key>\t<background id>\t<photo uri>" per line), the user's own in their stored line.
+ */
+private val KEY_THEME_BACKGROUNDS = stringPreferencesKey("theme_backgrounds")
+/** The theme ("v:<variant>" or "c:<id>") whose background is on now; absent before themes kept backgrounds. */
+private val KEY_BACKGROUND_OWNER = stringPreferencesKey("theme_background_owner")
 
 private fun parseCustomThemes(raw: String?): List<CustomTheme> =
     raw.orEmpty().lines().mapNotNull { line ->
@@ -89,11 +97,13 @@ class ThemeViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** The theme in effect: an explicit choice, else the day or night one of the pair by the device's mode. */
-    private val resolved = kotlinx.coroutines.flow.combine(dataStore.data, systemDark) { prefs, dark ->
+    private val resolved = kotlinx.coroutines.flow.combine(dataStore.data, systemDark) { prefs, dark -> resolve(prefs, dark) }
+
+    private fun resolve(prefs: Preferences, dark: Boolean): Pair<AlphaThemeVariant, CustomTheme?> {
         val customs = wearable(prefs)
         val custom = prefs[KEY_ACTIVE_CUSTOM]?.let { id -> customs.firstOrNull { it.id == id } }
         val variant = prefs[KEY_THEME_VARIANT]?.let { runCatching { AlphaThemeVariant.valueOf(it) }.getOrDefault(AlphaThemeVariant.DEFAULT) }
-        when {
+        return when {
             custom != null -> custom.base to custom
             variant != null -> variant to null
             else -> slotTheme(prefs[if (dark) KEY_NIGHT_THEME else KEY_DAY_THEME], customs, night = dark)
@@ -127,6 +137,7 @@ class ThemeViewModel @Inject constructor(
                 prefs[KEY_THEME_VARIANT] = variant.name
                 prefs.remove(KEY_ACTIVE_CUSTOM)
                 prefs[if (variant.isLight) KEY_DAY_THEME else KEY_NIGHT_THEME] = "v:" + variant.name
+                wearBackgroundOf(prefs, currentThemeKey(prefs))
             }
         }
     }
@@ -178,6 +189,7 @@ class ThemeViewModel @Inject constructor(
                     prefs[KEY_THEME_VARIANT] = variant.name
                     prefs.remove(KEY_ACTIVE_CUSTOM)
                 }
+                wearBackgroundOf(prefs, currentThemeKey(prefs))
             }
         }
     }
@@ -188,6 +200,7 @@ class ThemeViewModel @Inject constructor(
             dataStore.edit { prefs ->
                 keepAsPair(prefs, overwrite = true)
                 prefs.remove(KEY_THEME_VARIANT); prefs.remove(KEY_ACTIVE_CUSTOM)
+                wearBackgroundOf(prefs, currentThemeKey(prefs))
             }
         }
     }
@@ -228,6 +241,65 @@ class ThemeViewModel @Inject constructor(
                 if (fresh) st.applyPanels(app)
             }
         }
+        // Whatever puts another theme on (the device's mode included), its own background follows.
+        // The first run keeps the background set now as the current theme's, so nothing is lost.
+        viewModelScope.launch {
+            resolved.map { themeKey(it) }.distinctUntilChanged().collect { key ->
+                dataStore.edit { prefs ->
+                    when (prefs[KEY_BACKGROUND_OWNER]) {
+                        null -> keepBackground(prefs, resolveWallpaper(prefs[KEY_WALLPAPER_ID], prefs[KEY_WALLPAPER_URI]))
+                        key -> Unit
+                        else -> wearBackgroundOf(prefs, key)
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Each theme's own chat background ──────────────────────────────
+
+    private fun themeKey(r: Pair<AlphaThemeVariant, CustomTheme?>) = r.second?.let { "c:" + it.id } ?: ("v:" + r.first.name)
+
+    private fun currentThemeKey(prefs: Preferences) = themeKey(resolve(prefs, systemDark.value))
+
+    private fun keptBackgrounds(prefs: Preferences): Map<String, ChatWallpaper> =
+        prefs[KEY_THEME_BACKGROUNDS].orEmpty().lines().mapNotNull { line ->
+            val p = line.split('\t')
+            if (p.size < 2 || p[0].isBlank()) null else p[0] to resolveWallpaper(p[1], p.getOrNull(2))
+        }.toMap()
+
+    private fun backgroundOf(prefs: Preferences, key: String): ChatWallpaper =
+        (if (key.startsWith("c:")) parseCustomThemes(prefs[KEY_CUSTOM_THEMES]).firstOrNull { it.id == key.drop(2) } else null)
+            ?.let { it.chatBackground() ?: ChatWallpaper.Default }
+            ?: keptBackgrounds(prefs)[key] ?: ChatWallpaper.Default
+
+    private fun writeWallpaper(prefs: androidx.datastore.preferences.core.MutablePreferences, w: ChatWallpaper) {
+        prefs[KEY_WALLPAPER_ID] = w.persistId()
+        if (w is ChatWallpaper.Gallery) prefs[KEY_WALLPAPER_URI] = w.uri else prefs.remove(KEY_WALLPAPER_URI)
+    }
+
+    /** Puts on the background the theme [key] keeps. */
+    private fun wearBackgroundOf(prefs: androidx.datastore.preferences.core.MutablePreferences, key: String) {
+        writeWallpaper(prefs, backgroundOf(prefs, key))
+        prefs[KEY_BACKGROUND_OWNER] = key
+    }
+
+    /** [w] goes on and becomes the background of the theme on now. */
+    private fun keepBackground(prefs: androidx.datastore.preferences.core.MutablePreferences, w: ChatWallpaper) {
+        writeWallpaper(prefs, w)
+        val key = currentThemeKey(prefs)
+        prefs[KEY_BACKGROUND_OWNER] = key
+        val own = parseCustomThemes(prefs[KEY_CUSTOM_THEMES])
+        if (key.startsWith("c:") && own.any { it.id == key.drop(2) }) {
+            prefs[KEY_CUSTOM_THEMES] = own.map { if (it.id == key.drop(2)) it.withBackground(w) else it }
+                .joinToString("\n") { it.id + "|" + CustomTheme.stored(it) }
+        } else {
+            val kept = keptBackgrounds(prefs).toMutableMap()
+            if (w is ChatWallpaper.Default) kept.remove(key) else kept[key] = w
+            prefs[KEY_THEME_BACKGROUNDS] = kept.entries.joinToString("\n") { (k, v) ->
+                k + "\t" + v.persistId() + ((v as? ChatWallpaper.Gallery)?.let { "\t" + it.uri } ?: "")
+            }
+        }
     }
 
     /** What is set now in Appearance, for a theme to carry. */
@@ -248,8 +320,15 @@ class ThemeViewModel @Inject constructor(
                 prefs[KEY_CUSTOM_THEMES] = next.joinToString("\n") { it.id + "|" + CustomTheme.stored(it) }
                 prefs[KEY_ACTIVE_CUSTOM] = t.id
                 prefs[if (t.isLight) KEY_DAY_THEME else KEY_NIGHT_THEME] = "c:" + t.id
+                wearBackgroundOf(prefs, "c:" + t.id)
             }
         }
+    }
+
+    /** Put on a theme from a link: one the user already keeps unchanged is reused, not copied again. */
+    fun adoptTheme(t: CustomTheme) {
+        val kept = keptCopyOf(t)
+        if (kept != null) useCustomTheme(kept.id) else saveCustomTheme(t)
     }
 
     /** Put on an own theme already kept. */
@@ -257,8 +336,10 @@ class ThemeViewModel @Inject constructor(
         viewModelScope.launch {
             dataStore.edit { prefs ->
                 prefs[KEY_ACTIVE_CUSTOM] = id
-                wearable(prefs).firstOrNull { it.id == id }
-                    ?.let { prefs[if (it.isLight) KEY_DAY_THEME else KEY_NIGHT_THEME] = "c:" + id }
+                wearable(prefs).firstOrNull { it.id == id }?.let {
+                    prefs[if (it.isLight) KEY_DAY_THEME else KEY_NIGHT_THEME] = "c:" + id
+                }
+                wearBackgroundOf(prefs, "c:" + id)
             }
         }
     }
@@ -327,6 +408,17 @@ class ThemeViewModel @Inject constructor(
         .map { prefs -> resolveWallpaper(prefs[KEY_WALLPAPER_ID], prefs[KEY_WALLPAPER_URI]) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, ChatWallpaper.Default)
 
+    /** The background each theme puts on, by "v:<variant>" or "c:<id>"; a theme absent here brings the default. */
+    val themeBackgrounds: StateFlow<Map<String, ChatWallpaper>> = dataStore.data
+        .map { prefs ->
+            keptBackgrounds(prefs) + parseCustomThemes(prefs[KEY_CUSTOM_THEMES]).mapNotNull { t -> t.chatBackground()?.let { "c:" + t.id to it } }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /** A kept theme that a shared [link] theme is, if any (the copy holding a photo first). */
+    fun keptCopyOf(t: CustomTheme): CustomTheme? =
+        customThemes.value.filter { CustomTheme.sameLook(it, t) }.maxByOrNull { if (it.backdrop != null) 1 else 0 }
+
     /** "Mine": the backgrounds the user made, newest first. */
     val customWallpapers: StateFlow<List<ChatWallpaper.Custom>> = dataStore.data
         .map { prefs -> prefs[KEY_CUSTOM_WALLPAPERS].orEmpty().split(';').mapNotNull { parseCustomWallpaper(it) } }
@@ -338,8 +430,7 @@ class ThemeViewModel @Inject constructor(
             dataStore.edit { prefs ->
                 val old = prefs[KEY_CUSTOM_WALLPAPERS].orEmpty().split(';').filter { it.isNotBlank() }
                 prefs[KEY_CUSTOM_WALLPAPERS] = (listOf(w.id) + old.filter { it != w.id }).take(12).joinToString(";")
-                prefs[KEY_WALLPAPER_ID] = w.id
-                prefs.remove(KEY_WALLPAPER_URI)
+                keepBackground(prefs, w)
             }
         }
     }
@@ -350,21 +441,14 @@ class ThemeViewModel @Inject constructor(
             dataStore.edit { prefs ->
                 val old = prefs[KEY_CUSTOM_WALLPAPERS].orEmpty().split(';').filter { it.isNotBlank() }
                 prefs[KEY_CUSTOM_WALLPAPERS] = old.filter { it != w.id }.joinToString(";")
-                if (prefs[KEY_WALLPAPER_ID] == w.id) prefs[KEY_WALLPAPER_ID] = ChatWallpaper.DEFAULT_ID
+                if (prefs[KEY_WALLPAPER_ID] == w.id) keepBackground(prefs, ChatWallpaper.Default)
             }
         }
     }
 
     fun setChatWallpaper(wallpaper: ChatWallpaper) {
         viewModelScope.launch {
-            dataStore.edit { prefs ->
-                prefs[KEY_WALLPAPER_ID] = wallpaper.persistId()
-                if (wallpaper is ChatWallpaper.Gallery) {
-                    prefs[KEY_WALLPAPER_URI] = wallpaper.uri
-                } else {
-                    prefs.remove(KEY_WALLPAPER_URI)
-                }
-            }
+            dataStore.edit { prefs -> keepBackground(prefs, wallpaper) }
         }
     }
 }

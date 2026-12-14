@@ -206,6 +206,8 @@ class BottomSurfaceState internal constructor(
     /** Room kept free at the top (the chat header the messages run under). */
     var topReserve: Dp by mutableStateOf(0.dp)
     val maxPanelHeight: Dp get() = (screenHeightDp * 0.92f).coerceAtMost(screenHeightDp - topReserve)
+    /** Emoji and stickers stop lower than the attach sheet, so the chat's last messages stay in view above them. */
+    val maxEmojiHeight: Dp get() = (screenHeightDp * 0.7f).coerceAtMost(maxPanelHeight)
 
     /** Released below this, the panel closes. */
     val closeThreshold: Dp get() = screenHeightDp * 0.22f
@@ -214,12 +216,12 @@ class BottomSurfaceState internal constructor(
 
     fun onPanelDragBy(deltaDp: Dp) {
         if (panelMode == PanelMode.EMOJI) {
-            emojiDragHeight = ((emojiDragHeight ?: kbFloor) + deltaDp).coerceIn(minPanelHeight, maxPanelHeight)
+            emojiDragHeight = ((emojiDragHeight ?: kbFloor) + deltaDp).coerceIn(minPanelHeight, maxEmojiHeight)
         }
     }
 
     /** Where a released drag settles. */
-    fun dragAnchors(): List<Dp> = listOf(kbFloor, screenHeightDp * 0.62f, maxPanelHeight)
+    fun dragAnchors(): List<Dp> = listOf(kbFloor, screenHeightDp * 0.55f, maxEmojiHeight)
 
     /** The attach sheet opens at half the screen and goes up to full height. */
     val attachOpenHeight: Dp get() = screenHeightDp * 0.55f

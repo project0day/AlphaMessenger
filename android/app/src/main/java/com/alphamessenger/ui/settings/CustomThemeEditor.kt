@@ -55,6 +55,8 @@ import com.alphamessenger.ui.components.OptionSection
 import com.alphamessenger.ui.theme.AlphaTheme
 import com.alphamessenger.ui.theme.ChatWallpaper
 import com.alphamessenger.ui.theme.CustomTheme
+import com.alphamessenger.ui.theme.persistId
+import kotlinx.coroutines.launch
 
 private val ACCENTS = listOf(0xFF3D9DF0, 0xFF7C5CF0, 0xFFE0507A, 0xFFEF8A3A, 0xFF2FB37A, 0xFF14B8C9, 0xFFE0A21F, 0xFF9AA1AB).map { Color(it) }
 private val BUBBLES = listOf(0xFF2F7FE0, 0xFF7B5CF0, 0xFFD9467A, 0xFFEA7A2F, 0xFF1F9D6A, 0xFF0FA3B5, 0xFF3A3F47, 0xFFF2F4F7).map { Color(it) }
@@ -98,18 +100,45 @@ fun CustomThemeEditor(
     val ctx = LocalContext.current
     val colors = AlphaTheme.colorScheme
     var t by remember { mutableStateOf(start) }
+    // Held above the photo editor that replaces this screen for a while, so the list comes back where it was.
+    val scroll = androidx.compose.foundation.rememberScrollState()
     var name by remember { mutableStateOf(start.name) }
     // Which colour the picker is choosing: the setter for it.
     var picking by remember { mutableStateOf<Pair<Color, (Color) -> Unit>?>(null) }
     val scheme = remember(t) { t.scheme() }
     val defaultName = stringResource(R.string.theme_my_default_name)
+    val shownBackground = t.chatBackground() ?: wallpaper
+
+    // A photo for the theme is tuned (dim, blur) before it is kept: (photo, picked just now).
+    var photoEdit by remember { mutableStateOf<Pair<ChatWallpaper.Gallery, Boolean>?>(null) }
+    val pickScope = androidx.compose.runtime.rememberCoroutineScope()
+    val photoPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) pickScope.launch {
+            val path = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { copyWallpaperToInternal(ctx, uri) }
+            if (path != null) photoEdit = ChatWallpaper.Gallery(id = "gallery:$path", uri = "file://$path") to true
+        }
+    }
+    photoEdit?.let { (photo, fresh) ->
+        WallpaperPhotoEditor(
+            photo = photo, scheme = scheme,
+            onCancel = {
+                if (fresh) java.io.File(photo.uri.removePrefix("file://")).delete()
+                photoEdit = null
+            },
+            onApply = { tuned -> t = t.copy(backdrop = tuned, pattern = null); photoEdit = null },
+        )
+        return
+    }
 
     OptionScreen(
         title = stringResource(R.string.theme_editor_title),
         onBack = onBack,
+        scrollState = scroll,
         // The preview stays in view while the options below change it.
         pinned = {
-            LiveChatPreview(scheme = scheme, wallpaper = wallpaper, msgFontFactor = msgFontFactor, chatHeight = 150.dp)
+            LiveChatPreview(scheme = scheme, wallpaper = shownBackground, msgFontFactor = msgFontFactor, chatHeight = 150.dp)
             if (t.readability().first < 3f) {
                 Spacer(Modifier.height(6.dp))
                 Text(stringResource(R.string.theme_editor_bad_out), color = colors.warning, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
@@ -199,6 +228,30 @@ fun CustomThemeEditor(
         }
         t.style?.let { st -> OptionNote(styleSummary(st)) }
 
+        // Every theme has its own chat background, put on whenever the theme is.
+        OptionSection(stringResource(R.string.theme_editor_chat_bg))
+        OptionGroup {
+            val own = t.chatBackground()
+            OptionChoiceRow(stringResource(R.string.theme_bg_keep), selected = own == null, onClick = { t = t.copy(backdrop = null, pattern = null) })
+            if (wallpaper !is ChatWallpaper.Default) {
+                OptionDivider()
+                OptionChoiceRow(stringResource(R.string.theme_bg_current), selected = own != null && own.persistId() == wallpaper.persistId(), onClick = {
+                    t = t.withBackground(wallpaper)
+                })
+            }
+            OptionDivider()
+            OptionChoiceRow(stringResource(R.string.theme_bg_photo), selected = own is ChatWallpaper.Gallery, onClick = { photoPicker.launch("image/*") })
+            if (own is ChatWallpaper.Gallery) {
+                OptionDivider()
+                com.alphamessenger.ui.components.OptionRow(
+                    title = stringResource(R.string.theme_bg_tune),
+                    value = own.dim?.let { "$it%" },
+                    onClick = { photoEdit = own to false },
+                )
+            }
+        }
+        OptionNote(stringResource(R.string.theme_bg_hint))
+
         OptionSection(stringResource(R.string.theme_editor_name))
         OutlinedTextField(
             value = name, onValueChange = { name = it.replace("\n", " ").replace(";", " ").take(32) },
@@ -220,6 +273,10 @@ fun CustomThemeEditor(
         ) { Text(stringResource(R.string.theme_editor_save), color = com.alphamessenger.ui.theme.readableOn(colors.accent), fontWeight = FontWeight.Bold, fontSize = 16.sp) }
         if (!isNew) {
             Spacer(Modifier.height(8.dp))
+            val copyName = stringResource(R.string.theme_copy_name, done.name).take(32)
+            TextButton(onClick = {
+                onSave(done.copy(id = CustomTheme.newId(), name = if (name.trim() == start.name) copyName else done.name))
+            }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.theme_editor_save_copy), color = colors.accent) }
             TextButton(onClick = {
                 val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(android.content.Intent.EXTRA_TEXT, done.link())

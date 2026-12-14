@@ -363,6 +363,7 @@ fun AssistantThinkingRow(t: AssistantThinkingUi, colors: AlphaColorScheme) {
                 Text(t.agent, color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
             if (!onlyName) {
+                ThinkingMark(live = t.live, liveColor = colors.accent, doneColor = colors.textSecondary)
                 val label = when {
                     t.connecting -> stringResource(R.string.assistant_connecting)
                     t.live -> stringResource(R.string.assistant_thinking_live, t.seconds)

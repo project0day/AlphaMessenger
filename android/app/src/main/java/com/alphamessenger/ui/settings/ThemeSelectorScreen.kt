@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -123,6 +124,8 @@ fun ThemeSelectorScreen(
 ) {
     val colors = AlphaTheme.colorScheme
     val ctx = LocalContext.current
+    // Held above the editors that replace this screen for a while, so each page reopens where it was left.
+    val pageScroll = remember { AppearancePage.entries.associateWith { androidx.compose.foundation.ScrollState(0) } }
 
     val currentVariant by themeViewModel.themeVariant.collectAsState()
     val msgScale by themeViewModel.messageFontScale.collectAsState()
@@ -197,10 +200,13 @@ fun ThemeSelectorScreen(
 
     // Every theme in the order the page lists them, to try on before applying.
     val presetLabels = CustomTheme.PRESETS.map { presetName(it) }
-    val options = remember(customThemes, presetLabels) {
-        (DARK_THEMES + LIGHT_THEMES).map { ThemeOption("v:" + it.variant.name, it.name, schemeFor(it.variant), editable = false) } +
-            CustomTheme.PRESETS.mapIndexed { i, p -> ThemeOption("p:" + p.id, presetLabels[i], p.scheme(), editable = true) } +
-            customThemes.map { ThemeOption("c:" + it.id, it.name, it.scheme(), editable = true) }
+    // Each theme is tried on with the background it brings, as Apply would put it on.
+    val themeBackgrounds by themeViewModel.themeBackgrounds.collectAsState()
+    val options = remember(customThemes, presetLabels, themeBackgrounds) {
+        fun bg(key: String) = themeBackgrounds[key] ?: ChatWallpaper.Default
+        (DARK_THEMES + LIGHT_THEMES).map { ThemeOption("v:" + it.variant.name, it.name, schemeFor(it.variant), editable = false, background = bg("v:" + it.variant.name)) } +
+            CustomTheme.PRESETS.mapIndexed { i, p -> ThemeOption("p:" + p.id, presetLabels[i], p.scheme(), editable = true, background = bg("c:" + p.id)) } +
+            customThemes.map { ThemeOption("c:" + it.id, it.name, it.scheme(), editable = true, background = bg("c:" + it.id)) }
     }
     var previewAt by remember { mutableStateOf<Int?>(null) }
     fun presetOf(key: String) = CustomTheme.PRESETS.indexOfFirst { "p:" + it.id == key }
@@ -246,14 +252,19 @@ fun ThemeSelectorScreen(
         )
     }
 
-    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ThemeTab.THEME) }
+    var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(AppearancePage.MAIN) }
+    androidx.activity.compose.BackHandler(enabled = page != AppearancePage.MAIN) { page = AppearancePage.MAIN }
+    val followsSystem by themeViewModel.followsSystem.collectAsState()
     // The sliders move these; the preview follows at once, the setting is written on release.
     var scale by remember(msgScale) { mutableStateOf(msgScale) }
     var radius by remember(bubbleRadius) { mutableStateOf(bubbleRadius) }
     Column(Modifier.fillMaxSize().themeBackground(colors)) {
-        com.alphamessenger.ui.components.OptionTopBar(stringResource(R.string.settings_section_appearance), onBack)
-        // The preview stays in view while any setting below changes it.
-        Box(Modifier.padding(horizontal = 16.dp).padding(top = 4.dp)) {
+        com.alphamessenger.ui.components.OptionTopBar(
+            stringResource(page.title),
+            onBack = { if (page == AppearancePage.MAIN) onBack() else page = AppearancePage.MAIN },
+        )
+        // Pages that change how a chat looks keep the preview in view while their settings change it.
+        if (page.preview) Box(Modifier.padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 8.dp)) {
             LiveChatPreview(
                 scheme = previewScheme,
                 wallpaper = wallpaper,
@@ -262,15 +273,35 @@ fun ThemeSelectorScreen(
                 chatHeight = 168.dp,
             )
         }
-        ThemeTabs(tab, onPick = { hapticTick(ctx); tab = it })
+        androidx.compose.runtime.key(page) {
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()
+            Modifier.weight(1f).verticalScroll(pageScroll.getValue(page)).navigationBarsPadding()
                 .padding(horizontal = 16.dp).padding(bottom = 24.dp),
         ) {
-            when (tab) {
-                ThemeTab.THEME -> {
+            when (page) {
+                AppearancePage.MAIN -> AppearanceHome(
+                    customThemes = customThemes, activeCustom = activeCustom,
+                    currentVariant = currentVariant.takeIf { activeCustom == null },
+                    presetLabels = presetLabels, wallpaper = wallpaper, followsSystem = followsSystem,
+                    onTheme = { openPreview(it) },
+                    onNewTheme = {
+                        hapticTick(ctx)
+                        editingTheme = CustomTheme.PRESETS.first().copy(id = CustomTheme.newId(), name = presetLabels.first()) to true
+                    },
+                    onEditCurrent = {
+                        hapticTick(ctx)
+                        val on = activeCustom
+                        val i = CustomTheme.PRESETS.indexOfFirst { it.id == on?.id }
+                        editingTheme = when {
+                            on != null && customThemes.any { it.id == on.id } -> on to false
+                            i >= 0 -> CustomTheme.PRESETS[i].copy(id = CustomTheme.newId(), name = presetLabels[i]) to true
+                            else -> CustomTheme.PRESETS.first().copy(id = CustomTheme.newId(), name = presetLabels.first()) to true
+                        }
+                    },
+                    onPage = { hapticTick(ctx); page = it },
+                )
+                AppearancePage.DAY_NIGHT -> {
                     // --- Follow the device's dark/light mode ---
-                    val followsSystem by themeViewModel.followsSystem.collectAsState()
                     Spacer(Modifier.height(4.dp))
                     com.alphamessenger.ui.components.OptionGroup {
                         com.alphamessenger.ui.components.OptionSwitchRow(
@@ -300,6 +331,8 @@ fun ThemeSelectorScreen(
                     }
                     com.alphamessenger.ui.components.OptionNote(stringResource(R.string.theme_pair_hint))
 
+                }
+                AppearancePage.ALL_THEMES -> {
                     // --- 2. Theme cards — Dark ---
                     SectionLabel(stringResource(R.string.theme_dark), colors)
                     ThemeCardRow(
@@ -368,7 +401,7 @@ fun ThemeSelectorScreen(
                         modifier = Modifier.padding(start = 4.dp, top = 2.dp),
                     )
                 }
-                ThemeTab.CHAT -> {
+                AppearancePage.MESSAGES -> {
                     // --- Message text size and bubble corners: the preview above shows them ---
                     SectionLabel(stringResource(R.string.theme_msg_text_size), colors)
                     SectionCard(colors) {
@@ -417,6 +450,8 @@ fun ThemeSelectorScreen(
                             onClick = { hapticTick(ctx); menuPrefs.set(ctx, false) },
                         )
                     }
+                }
+                AppearancePage.LOOKS -> {
                     // --- Chats and channels: admins' looks, my own chat themes ---
                     com.alphamessenger.ui.chat.look.ChatLooks.load(ctx)
                     val looks = com.alphamessenger.ui.chat.look.ChatLooks
@@ -439,9 +474,9 @@ fun ThemeSelectorScreen(
                         }
                     }
                 }
-                ThemeTab.BACKGROUND -> {
-                    // --- 5. Chat background: a few ready ones, yours, a photo ---
-                    SectionLabel(stringResource(R.string.theme_chat_bg), colors)
+                AppearancePage.BACKGROUND -> {
+                    // --- Chat background: a few ready ones, yours, a photo; kept by the theme in use ---
+                    com.alphamessenger.ui.components.OptionNote(stringResource(R.string.appearance_bg_note))
                     SectionCard(colors) {
                         SubLabel(stringResource(R.string.wp_ready), colors)
                         // Default, the flat colours, then every gradient: one scrolling row.
@@ -586,8 +621,10 @@ fun ThemeSelectorScreen(
                         }
                     }
 
-                    // --- 2c. Call background: three styles, drawn as the call screen draws them ---
-                    SectionLabel(stringResource(R.string.call_bg_section), colors)
+                }
+                AppearancePage.CALL -> {
+                    // --- Call background: three styles, drawn as the call screen draws them ---
+                    Spacer(Modifier.height(4.dp))
                     com.alphamessenger.calls.ui.CallLookPrefs.load(ctx)
                     SectionCard(colors) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -618,7 +655,7 @@ fun ThemeSelectorScreen(
                         }
                     }
                 }
-                ThemeTab.PANELS -> {
+                AppearancePage.INTERFACE -> {
                     // --- Tab bar: where it sits, whether it hides on scroll, labels ---
                     com.alphamessenger.ui.chatlist.TabDockPrefs.load(ctx)
                     val dock = com.alphamessenger.ui.chatlist.TabDockPrefs
@@ -711,7 +748,7 @@ fun ThemeSelectorScreen(
                     Spacer(Modifier.height(12.dp))
                     ChatPanelsSettings(colors)
                 }
-                ThemeTab.EFFECTS -> {
+                AppearancePage.EFFECTS -> {
                     // --- Seasonal decorations: on by themselves in the first days of a season ---
                     com.alphamessenger.ui.components.SeasonPrefs.load(ctx)
                     val seasons = com.alphamessenger.ui.components.SeasonPrefs
@@ -803,42 +840,132 @@ fun ThemeSelectorScreen(
                 }
             }
         }
-    }
-}
-
-/** The Appearance pages, under the preview. */
-private enum class ThemeTab(@androidx.annotation.StringRes val label: Int) {
-    THEME(R.string.theme_tab_theme),
-    CHAT(R.string.theme_tab_chat),
-    BACKGROUND(R.string.theme_tab_background),
-    PANELS(R.string.theme_tab_panels),
-    EFFECTS(R.string.theme_tab_effects),
-}
-
-@Composable
-private fun ThemeTabs(selected: ThemeTab, onPick: (ThemeTab) -> Unit) {
-    val colors = AlphaTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        ThemeTab.entries.forEach { t ->
-            val on = t == selected
-            Box(
-                Modifier.height(36.dp).clip(RoundedCornerShape(18.dp))
-                    .background(if (on) colors.textPrimary else colors.bgTertiary)
-                    .clickable { if (!on) onPick(t) }
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    stringResource(t.label), color = if (on) colors.bgPrimary else colors.textPrimary,
-                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
-                )
-            }
         }
     }
 }
+
+/** Appearance: the home list and the pages it opens; [preview] pages keep the chat preview in view. */
+private enum class AppearancePage(@androidx.annotation.StringRes val title: Int, val preview: Boolean) {
+    MAIN(R.string.settings_section_appearance, true),
+    ALL_THEMES(R.string.appearance_all_themes, true),
+    DAY_NIGHT(R.string.appearance_day_night, true),
+    BACKGROUND(R.string.theme_chat_bg, true),
+    MESSAGES(R.string.appearance_messages, true),
+    INTERFACE(R.string.appearance_interface, false),
+    EFFECTS(R.string.theme_tab_effects, false),
+    CALL(R.string.call_bg_section, false),
+    LOOKS(R.string.look_settings_section, false),
+}
+
+/**
+ * The Appearance home: the themes in one row with "Own" first, the current theme's editor,
+ * then one row per page with what is set there now.
+ */
+@Composable
+private fun AppearanceHome(
+    customThemes: List<CustomTheme>,
+    activeCustom: CustomTheme?,
+    currentVariant: AlphaThemeVariant?,
+    presetLabels: List<String>,
+    wallpaper: ChatWallpaper,
+    followsSystem: Boolean,
+    onTheme: (String) -> Unit,
+    onNewTheme: () -> Unit,
+    onEditCurrent: () -> Unit,
+    onPage: (AppearancePage) -> Unit,
+) {
+    val colors = AlphaTheme.colorScheme
+    com.alphamessenger.ui.components.OptionSection(stringResource(R.string.theme_tab_theme))
+    com.alphamessenger.ui.components.OptionGroup {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier.width(82.dp).height(118.dp).clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, colors.accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .background(colors.accent.copy(alpha = 0.08f))
+                        .clickable(onClick = onNewTheme),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(AlphaIcons.Outlined.Add, null, tint = colors.accent, modifier = Modifier.size(28.dp)) }
+                Spacer(Modifier.height(6.dp))
+                Text(stringResource(R.string.theme_custom_new), color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+            customThemes.forEach { t ->
+                val scheme = remember(t) { t.scheme() }
+                ThemeMiniCard(name = t.name, scheme = scheme, selected = activeCustom?.id == t.id, currentColors = colors, onClick = { onTheme("c:" + t.id) })
+            }
+            (DARK_THEMES + LIGHT_THEMES).forEach { th ->
+                val scheme = remember(th.variant) { schemeFor(th.variant) }
+                ThemeMiniCard(name = th.name, scheme = scheme, selected = th.variant == currentVariant, currentColors = colors, onClick = { onTheme("v:" + th.variant.name) })
+            }
+            CustomTheme.PRESETS.forEachIndexed { i, p ->
+                val scheme = remember(p) { p.scheme() }
+                ThemeMiniCard(name = presetLabels[i], scheme = scheme, selected = activeCustom?.id == p.id, currentColors = colors, onClick = { onTheme("p:" + p.id) })
+            }
+        }
+        com.alphamessenger.ui.components.OptionDivider()
+        val editable = activeCustom != null
+        com.alphamessenger.ui.components.OptionRow(
+            title = stringResource(if (editable) R.string.appearance_edit_current else R.string.appearance_create),
+            subtitle = stringResource(R.string.appearance_edit_hint),
+            icon = AlphaIcons.Outlined.Edit,
+            onClick = onEditCurrent,
+        )
+        com.alphamessenger.ui.components.OptionDivider()
+        com.alphamessenger.ui.components.OptionRow(title = stringResource(R.string.appearance_all_themes), onClick = { onPage(AppearancePage.ALL_THEMES) })
+    }
+
+    Spacer(Modifier.height(12.dp))
+    com.alphamessenger.ui.components.OptionGroup {
+        com.alphamessenger.ui.components.OptionRow(
+            title = stringResource(R.string.theme_chat_bg),
+            value = stringResource(when (wallpaper) {
+                is ChatWallpaper.Default -> R.string.theme_bg_keep
+                is ChatWallpaper.Gallery -> R.string.appearance_bg_photo
+                is ChatWallpaper.Pattern -> R.string.appearance_bg_pattern
+                else -> R.string.appearance_bg_color
+            }),
+            onClick = { onPage(AppearancePage.BACKGROUND) },
+        )
+        com.alphamessenger.ui.components.OptionDivider()
+        com.alphamessenger.ui.components.OptionRow(
+            title = stringResource(R.string.appearance_day_night),
+            value = stringResource(if (followsSystem) R.string.theme_follow_system else R.string.appearance_manual),
+            onClick = { onPage(AppearancePage.DAY_NIGHT) },
+        )
+    }
+
+    com.alphamessenger.ui.components.OptionSection(stringResource(R.string.appearance_look_section))
+    com.alphamessenger.ui.components.OptionGroup {
+        com.alphamessenger.ui.components.OptionRow(
+            title = stringResource(R.string.appearance_messages), subtitle = stringResource(R.string.appearance_messages_hint),
+            onClick = { onPage(AppearancePage.MESSAGES) },
+        )
+        com.alphamessenger.ui.components.OptionDivider()
+        com.alphamessenger.ui.components.OptionRow(
+            title = stringResource(R.string.appearance_interface), subtitle = stringResource(R.string.appearance_interface_hint),
+            onClick = { onPage(AppearancePage.INTERFACE) },
+        )
+        com.alphamessenger.ui.components.OptionDivider()
+        com.alphamessenger.ui.components.OptionRow(
+            title = stringResource(R.string.theme_tab_effects), subtitle = stringResource(R.string.appearance_effects_hint),
+            onClick = { onPage(AppearancePage.EFFECTS) },
+        )
+    }
+
+    com.alphamessenger.ui.components.OptionSection(stringResource(R.string.appearance_more))
+    com.alphamessenger.ui.components.OptionGroup {
+        com.alphamessenger.ui.components.OptionRow(title = stringResource(R.string.call_bg_section), onClick = { onPage(AppearancePage.CALL) })
+        com.alphamessenger.ui.components.OptionDivider()
+        com.alphamessenger.ui.components.OptionRow(
+            title = stringResource(R.string.look_settings_section), subtitle = stringResource(R.string.appearance_looks_hint),
+            onClick = { onPage(AppearancePage.LOOKS) },
+        )
+    }
+}
+
 
 // --- LIVE CHAT PREVIEW — classic mock chat at the top ---
 
@@ -854,7 +981,8 @@ internal fun LiveChatPreview(
     msgFontFactor: Float,
     /** The bubbles' corner radius; null keeps the preview's own shape. */
     bubbleRadius: Float? = null,
-    chatHeight: Dp = 220.dp,
+    /** Height of the message area; null fills what the parent leaves after the bars. */
+    chatHeight: Dp? = 220.dp,
 ) {
     // Animate all colours for smooth transitions
     val animBgPrimary by animateColorAsState(scheme.bgPrimary, tween(400), label = "bgP")
@@ -875,6 +1003,7 @@ internal fun LiveChatPreview(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (chatHeight == null) Modifier.fillMaxHeight() else Modifier)
             .shadow(8.dp, RoundedCornerShape(20.dp))
             .clip(RoundedCornerShape(20.dp))
             .border(1.dp, animBorder, RoundedCornerShape(20.dp))
@@ -882,6 +1011,7 @@ internal fun LiveChatPreview(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (chatHeight == null) Modifier.fillMaxHeight() else Modifier)
                 .background(animBgPrimary)
         ) {
             // --- Mock top bar ---
@@ -941,10 +1071,10 @@ internal fun LiveChatPreview(
             }
 
             // --- Chat area with wallpaper ---
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(chatHeight)
+                    .then(if (chatHeight == null) Modifier.weight(1f) else Modifier.height(chatHeight))
                     .clipToBounds()
             ) {
                 // Wallpaper layer
@@ -973,48 +1103,54 @@ internal fun LiveChatPreview(
                     }
                 }
 
-                // Messages, newest at the bottom as in a chat; the oldest give way when space runs out.
+                // A short preview is the start of a chat, from the top; the full sample sits at the
+                // bottom as a chat does, the oldest giving way when space runs out.
+                val short = maxHeight < RICH_PREVIEW_HEIGHT
                 Column(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(if (short) Alignment.TopCenter else Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .wrapContentHeight(Alignment.Bottom, unbounded = true)
+                        .wrapContentHeight(if (short) Alignment.Top else Alignment.Bottom, unbounded = true)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            stringResource(R.string.common_today),
-                            color = animTextSecondary,
-                            fontSize = 11.sp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(animBgSecondary.copy(alpha = 0.7f))
-                                .padding(horizontal = 12.dp, vertical = 3.dp),
-                        )
-                    }
-                    val first = stringResource(R.string.theme_msg_1)
                     val outFill = Brush.linearGradient(listOf(animMsgOutStart, animMsgOutEnd))
                     val outTime = animMsgOutText.copy(alpha = 0.7f)
-                    MockBubble(outgoing = false, time = "14:22", fill = SolidColor(animMsgIn), timeColor = animTextMuted, radius = bubbleRadius) {
-                        MockText(first, animTextPrimary, msgFontFactor)
-                    }
-                    // A short preview has room for two messages: the reply carries a reaction instead of a quote.
-                    if (chatHeight < RICH_PREVIEW_HEIGHT) {
-                        MockBubble(outgoing = true, time = "14:23", fill = outFill, timeColor = outTime, radius = bubbleRadius) {
-                            MockText(stringResource(R.string.theme_msg_2), animMsgOutText, msgFontFactor)
-                            MockReaction(animMsgOutText)
+                    if (short) {
+                        MockBubble(outgoing = false, time = "14:22", fill = SolidColor(animMsgIn), timeColor = animTextMuted, radius = bubbleRadius, inlineTime = true) {
+                            MockText(stringResource(R.string.theme_short_1), animTextPrimary, msgFontFactor)
+                        }
+                        MockBubble(outgoing = true, time = "14:23", fill = outFill, timeColor = outTime, radius = bubbleRadius, inlineTime = true) {
+                            MockText(stringResource(R.string.theme_short_2), animMsgOutText, msgFontFactor)
+                        }
+                        MockBubble(outgoing = false, time = null, fill = SolidColor(animMsgIn), timeColor = animTextMuted, radius = bubbleRadius) {
+                            MockVoice(accent = animAccent, muted = animTextMuted, time = "14:24")
                         }
                     } else {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                stringResource(R.string.common_today),
+                                color = animTextSecondary,
+                                fontSize = 11.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(animBgSecondary.copy(alpha = 0.7f))
+                                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                            )
+                        }
+                        val first = stringResource(R.string.theme_msg_1)
+                        MockBubble(outgoing = false, time = "14:22", fill = SolidColor(animMsgIn), timeColor = animTextMuted, radius = bubbleRadius) {
+                            MockText(first, animTextPrimary, msgFontFactor)
+                        }
                         MockBubble(outgoing = true, time = "14:23", fill = outFill, timeColor = outTime, radius = bubbleRadius) {
                             MockQuote(stringResource(R.string.theme_sample_name), first, animMsgOutText, animMsgOutText)
                             MockText(stringResource(R.string.theme_msg_2), animMsgOutText, msgFontFactor)
                         }
-                        MockBubble(outgoing = false, time = "14:24", fill = SolidColor(animMsgIn), timeColor = animTextMuted, radius = bubbleRadius) {
-                            MockVoice(played = animAccent, rest = animTextMuted.copy(alpha = 0.45f), button = animAccent, icon = readableOn(animAccent), duration = animTextMuted)
+                        MockBubble(outgoing = false, time = null, fill = SolidColor(animMsgIn), timeColor = animTextMuted, radius = bubbleRadius) {
+                            MockVoice(accent = animAccent, muted = animTextMuted, time = "14:24")
                         }
                         MockBubble(outgoing = true, time = "14:25", fill = outFill, timeColor = outTime, radius = bubbleRadius) {
                             MockText(stringResource(R.string.theme_msg_4), animMsgOutText, msgFontFactor)
@@ -1080,10 +1216,13 @@ internal fun LiveChatPreview(
 @Composable
 private fun MockBubble(
     outgoing: Boolean,
-    time: String,
+    /** null: the content shows the time itself (a voice message's footer). */
+    time: String?,
     fill: Brush,
     timeColor: Color,
     radius: Float?,
+    /** The time on the text's line, as short messages show it. */
+    inlineTime: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = radius?.let { com.alphamessenger.ui.chat.bubbleShape(outgoing = outgoing, showTail = false, radius = it.dp) }
@@ -1097,13 +1236,28 @@ private fun MockBubble(
                 .background(fill)
                 .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
-            content()
-            Row(modifier = Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                Text(time, color = timeColor, fontSize = 9.sp)
-                if (outgoing) {
-                    Spacer(Modifier.width(3.dp))
-                    Icon(AlphaIcons.Filled.Check, null, tint = timeColor, modifier = Modifier.size(10.dp))
+            val stamp: @Composable (Modifier) -> Unit = { m ->
+                Row(m, verticalAlignment = Alignment.CenterVertically) {
+                    Text(time.orEmpty(), color = timeColor, fontSize = 9.sp)
+                    if (outgoing) {
+                        Spacer(Modifier.width(3.dp))
+                        // Read: the double tick.
+                        Icon(AlphaIcons.Outlined.DoneAll, null, tint = timeColor, modifier = Modifier.size(12.dp))
+                    }
                 }
+            }
+            if (time == null) {
+                content()
+            } else if (inlineTime) {
+                // On the text's baseline, a little lower, as message times sit.
+                Row {
+                    Column(Modifier.alignByBaseline()) { content() }
+                    Spacer(Modifier.width(8.dp))
+                    stamp(Modifier.alignByBaseline().offset(y = 2.dp))
+                }
+            } else {
+                content()
+                stamp(Modifier.align(Alignment.End))
             }
         }
     }
@@ -1112,20 +1266,6 @@ private fun MockBubble(
 @Composable
 private fun MockText(text: String, color: Color, fontFactor: Float) {
     Text(text, color = color, fontSize = (13f * fontFactor).sp, lineHeight = (17f * fontFactor).sp)
-}
-
-/** A reaction under a message: one emoji and its count. */
-@Composable
-private fun MockReaction(color: Color) {
-    Row(
-        Modifier.padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.16f))
-            .padding(horizontal = 7.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("\u2764\uFE0F", fontSize = 11.sp)
-        Spacer(Modifier.width(4.dp))
-        Text("1", color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-    }
 }
 
 /** Previews at least this tall show the full sample: a quote and a voice message. */
@@ -1149,36 +1289,55 @@ private fun MockQuote(author: String, text: String, bar: Color, textColor: Color
     }
 }
 
-/** A voice message: play button, waveform part played, duration. */
+/**
+ * A voice message as the chat draws it, scaled down: play button, waveform (dots where
+ * it is quiet) and speed; below, the mic, the position and length, and the time.
+ */
 @Composable
-private fun MockVoice(played: Color, rest: Color, button: Color, icon: Color, duration: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(30.dp).clip(CircleShape).background(button), contentAlignment = Alignment.Center) {
-            Icon(AlphaIcons.Filled.PlayArrow, null, tint = icon, modifier = Modifier.size(18.dp))
-        }
-        Spacer(Modifier.width(8.dp))
-        Column {
-            Canvas(Modifier.width(110.dp).height(18.dp)) {
-                val bar = 2.dp.toPx()
-                val step = size.width / VOICE_WAVE.size
+private fun MockVoice(accent: Color, muted: Color, time: String) {
+    val disc = accent.copy(alpha = 0.16f)
+    // As wide as the player row; the footer spreads across it.
+    Column(Modifier.width(IntrinsicSize.Max)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(32.dp).clip(CircleShape).background(disc), contentAlignment = Alignment.Center) {
+                Icon(AlphaIcons.Filled.PlayArrow, null, tint = accent, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Canvas(Modifier.width(104.dp).height(18.dp)) {
+                val bar = 1.6.dp.toPx()
+                val step = (size.width - bar) / (VOICE_WAVE.size - 1)
                 VOICE_WAVE.forEachIndexed { i, v ->
-                    val h = size.height * v
-                    drawRoundRect(
-                        if (i < VOICE_WAVE.size * 2 / 5) played else rest,
-                        topLeft = Offset(i * step, (size.height - h) / 2f),
-                        size = Size(bar, h),
-                        cornerRadius = CornerRadius(bar / 2f),
-                    )
+                    val x = i * step
+                    val c = muted.copy(alpha = 0.7f)
+                    if (v < 0.2f) {
+                        drawCircle(c, radius = bar * 0.7f, center = Offset(x + bar / 2f, size.height / 2f))
+                    } else {
+                        val h = size.height * v
+                        drawRoundRect(c, Offset(x, (size.height - h) / 2f), Size(bar, h), CornerRadius(bar / 2f))
+                    }
                 }
             }
-            Text("0:14", color = duration, fontSize = 9.sp)
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.size(22.dp).clip(CircleShape).background(disc), contentAlignment = Alignment.Center) {
+                Text("1\u00D7", color = accent, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(AlphaIcons.Outlined.Mic, null, tint = accent, modifier = Modifier.size(11.dp))
+            Spacer(Modifier.width(3.dp))
+            Box(Modifier.size(4.dp).clip(CircleShape).background(accent))
+            Spacer(Modifier.width(4.dp))
+            Text("0:00 / 0:14", color = muted, fontSize = 9.sp)
+            Spacer(Modifier.weight(1f))
+            Text(time, color = muted, fontSize = 9.sp)
         }
     }
 }
 
 private val VOICE_WAVE = floatArrayOf(
-    0.3f, 0.5f, 0.8f, 0.6f, 0.9f, 0.4f, 0.7f, 1f, 0.5f, 0.3f, 0.6f, 0.85f, 0.45f, 0.7f, 0.35f,
-    0.55f, 0.9f, 0.6f, 0.4f, 0.75f, 0.5f, 0.3f, 0.6f, 0.4f, 0.25f,
+    0.3f, 0.6f, 0.8f, 0.55f, 0.9f, 0.7f, 0.5f, 0.85f, 1f, 0.65f, 0.8f, 0.45f, 0.1f, 0.1f, 0.35f, 0.6f,
+    0.4f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.3f, 0.1f, 0.1f,
 )
 
 // --- HORIZONTAL THEME CARDS — mini-preview for each theme ---
@@ -1594,7 +1753,7 @@ private fun hapticTick(ctx: Context) {
  * survives reboots and revoked content permissions. Returns the absolute
  * file path, or null on failure.
  */
-private fun copyWallpaperToInternal(ctx: Context, uri: Uri): String? = runCatching {
+internal fun copyWallpaperToInternal(ctx: Context, uri: Uri): String? = runCatching {
     val dir = File(ctx.filesDir, "wallpaper").apply { mkdirs() }
     val out = File(dir, "chat_wallpaper_${System.currentTimeMillis()}.jpg")
     ctx.contentResolver.openInputStream(uri)?.use { input ->

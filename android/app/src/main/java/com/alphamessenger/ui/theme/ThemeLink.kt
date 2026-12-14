@@ -50,7 +50,6 @@ fun ThemeLinkHost() {
     val link = ThemeUi.request ?: return
     val ctx = LocalContext.current
     val vm: ThemeViewModel = androidx.hilt.navigation.compose.hiltViewModel()
-    val wallpaper by vm.chatWallpaper.collectAsState()
     val theme = remember(link) { CustomTheme.fromLink(link) }
     val colors = AlphaTheme.colorScheme
     if (theme == null) {
@@ -61,8 +60,9 @@ fun ThemeLinkHost() {
         return
     }
     val scheme = remember(theme) { theme.scheme() }
-    // The theme's own pattern, when it brings one, instead of the background set now.
-    val shown = theme.pattern?.let { ChatWallpaper.Pattern(it.id(), it) } ?: wallpaper
+    // What Apply would put on: the kept copy's background (a photo stays on this phone), else the link's own.
+    val kept = remember(theme) { vm.keptCopyOf(theme) }
+    val shown = kept?.chatBackground() ?: theme.chatBackground() ?: ChatWallpaper.Default
     // The preview wears the theme's own bubbles and text when it brings them.
     val st = theme.style
     androidx.compose.runtime.CompositionLocalProvider(
@@ -76,8 +76,8 @@ fun ThemeLinkHost() {
         wallpaper = shown,
         onCancel = { ThemeUi.request = null },
         onApply = {
-            vm.saveCustomTheme(theme)
-            theme.pattern?.let { p -> PatternStore.save(ctx, p); vm.setChatWallpaper(ChatWallpaper.Pattern(p.id(), p)) }
+            theme.pattern?.let { p -> PatternStore.save(ctx, p) }
+            vm.adoptTheme(theme)
             android.widget.Toast.makeText(ctx, ctx.getString(R.string.theme_applied), android.widget.Toast.LENGTH_SHORT).show()
             ThemeUi.request = null
         },

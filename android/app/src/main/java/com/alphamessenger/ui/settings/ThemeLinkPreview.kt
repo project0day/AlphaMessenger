@@ -88,12 +88,10 @@ fun ThemeLinkPreview(
                         }
                     }
                 }
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val height = maxHeight
+                Box(Modifier.weight(1f).fillMaxWidth()) {
                     HorizontalPager(pager, Modifier.fillMaxSize(), pageSpacing = 12.dp) { page ->
                         Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                            if (page == 0) LiveChatPreview(scheme = scheme, wallpaper = wallpaper, msgFontFactor = 1f,
-                                chatHeight = (height - 136.dp).coerceAtLeast(160.dp))
+                            if (page == 0) LiveChatPreview(scheme = scheme, wallpaper = wallpaper, msgFontFactor = 1f, chatHeight = null)
                             else ChatListMock(scheme)
                         }
                     }

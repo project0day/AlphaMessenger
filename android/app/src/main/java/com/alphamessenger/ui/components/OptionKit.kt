@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,6 +59,7 @@ fun OptionScreen(
     onBack: () -> Unit,
     actions: @Composable () -> Unit = {},
     pinned: (@Composable () -> Unit)? = null,
+    scrollState: androidx.compose.foundation.ScrollState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val cs = AlphaTheme.colorScheme
@@ -67,7 +69,9 @@ fun OptionScreen(
         Column(
             Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                // Edge-to-edge windows don't resize for the keyboard: the list makes room itself so a focused field scrolls into view.
+                .imePadding()
+                .verticalScroll(scrollState ?: rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
