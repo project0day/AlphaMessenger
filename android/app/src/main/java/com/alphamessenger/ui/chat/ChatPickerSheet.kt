@@ -283,22 +283,16 @@ fun ChatPickerSheet(
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).background(colors.bgSecondary)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).background(colors.bgSecondary),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            com.alphamessenger.ui.chat.v2.FormattingToolbarHost(comment, { comment = it }) { fv, onFv ->
-                                BasicTextField(
-                                    value = fv, onValueChange = onFv, maxLines = 3,
-                                    textStyle = TextStyle(color = colors.textPrimary, fontSize = 15.sp),
-                                    cursorBrush = SolidColor(colors.accent),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    decorationBox = { inner ->
-                                        if (comment.isEmpty()) Text(stringResource(R.string.picker_comment_hint), color = colors.textMuted, fontSize = 15.sp)
-                                        inner()
-                                    },
-                                )
-                            }
+                            com.alphamessenger.ui.chat.v2.MarkedTextField(
+                                value = comment, onValueChange = { comment = it },
+                                hint = stringResource(R.string.picker_comment_hint),
+                                colors = colors, maxLines = 3, minHeight = 44.dp,
+                                padding = com.alphamessenger.ui.chat.v2.FieldPadding(16.dp, 12.dp, 16.dp, 12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                         Spacer(Modifier.width(8.dp))
                         val ready = selected.isNotEmpty()

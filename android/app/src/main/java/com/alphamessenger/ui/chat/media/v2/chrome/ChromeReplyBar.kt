@@ -1,5 +1,6 @@
 package com.alphamessenger.ui.chat.media.v2.chrome
 
+import com.alphamessenger.ui.chat.v2.focusAndShowKeyboard
 import com.alphamessenger.ui.icons.AlphaIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +29,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,8 +166,9 @@ fun ChromeReplyComposer(
     modifier: Modifier = Modifier,
 ) {
     val colors = AlphaTheme.colorScheme
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // White on the dark player, whatever the theme.
+    val onDark = remember(colors) { colors.copy(textPrimary = Color.White, textMuted = Color.White.copy(alpha = 0.55f)) }
+    var focused by remember { androidx.compose.runtime.mutableStateOf(false) }
     Row(
         modifier = modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.Bottom,
@@ -174,24 +178,20 @@ fun ChromeReplyComposer(
                 .weight(1f)
                 .heightIn(min = 42.dp)
                 .clip(RoundedCornerShape(21.dp))
-                .background(Color.White.copy(alpha = 0.14f))
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .background(Color.White.copy(alpha = 0.14f)),
             contentAlignment = Alignment.CenterStart,
         ) {
-            if (text.isEmpty()) {
-                Text(stringResource(R.string.viewer_reply_hint), color = Color.White.copy(alpha = 0.55f), fontSize = 15.sp)
-            }
-            com.alphamessenger.ui.chat.v2.FormattingToolbarHost(text, onTextChange) { fv, onFv ->
-                BasicTextField(
-                    value = fv,
-                    // Never cut silently: a pasted text stays whole, the counter says what is over.
-                    onValueChange = onFv,
-                    textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
-                    cursorBrush = SolidColor(colors.accent),
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                )
-            }
+            // Never cut silently: a pasted text stays whole, the counter says what is over.
+            com.alphamessenger.ui.chat.v2.MarkedTextField(
+                value = text, onValueChange = onTextChange,
+                hint = stringResource(R.string.viewer_reply_hint),
+                colors = onDark, maxLines = 5, minHeight = 42.dp,
+                padding = com.alphamessenger.ui.chat.v2.FieldPadding(16.dp, 10.dp, 16.dp, 10.dp),
+                modifier = Modifier.fillMaxWidth(),
+                onField = { f ->
+                    if (f != null && !focused) { focused = true; f.focusAndShowKeyboard() }
+                },
+            )
         }
         Spacer(Modifier.width(8.dp))
         // The counter appears near the limit; over it: "−N" in red and send is off.

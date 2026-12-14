@@ -319,6 +319,47 @@ fun PlatformTextField(
     }
 }
 
+/**
+ * A [PlatformTextField] for a caller that keeps the marked text as a String: the field
+ * shows it styled and hands back markers. A change made outside resets the cursor to the end.
+ */
+@Composable
+fun MarkedTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    hint: String,
+    colors: AlphaColorScheme,
+    maxLines: Int,
+    padding: FieldPadding,
+    minHeight: Dp,
+    modifier: Modifier = Modifier,
+    textSizeSp: Float = 15f,
+    lineHeightSp: Float = 20f,
+    onField: (EditText?) -> Unit = {},
+) {
+    var held by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(styledFrom(value)) }
+    val shown = if (held.marked() == value) held else styledFrom(value)
+    PlatformTextField(
+        value = shown,
+        onEdit = { v ->
+            held = v
+            val marked = v.marked()
+            if (marked != value) onValueChange(marked)
+        },
+        onSelect = { held = shown.copy(selection = it) },
+        hint = hint,
+        colors = colors,
+        textSizeSp = textSizeSp,
+        lineHeightSp = lineHeightSp,
+        minHeight = minHeight,
+        maxHeight = (maxLines * lineHeightSp).dp + padding.top + padding.bottom,
+        padding = padding,
+        modifier = modifier,
+        scrollBar = false,
+        onField = onField,
+    )
+}
+
 /** Inner space of a [PlatformTextField], around its text. */
 data class FieldPadding(val start: Dp, val top: Dp, val end: Dp, val bottom: Dp)
 
