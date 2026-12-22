@@ -1104,6 +1104,7 @@ mod device_claim;
 mod relay_routes;
 mod assistant;
 mod suite_upgrade;
+mod commit_policy;
 mod group_history;
 mod event_sink;
 pub use assistant::{is_local_chat, is_assistant_chat, is_assistant_conversation, AssistantConversation};
@@ -2336,6 +2337,7 @@ impl AlphaMessengerCore {
             mls_session.set_epoch_listener(Box::new(move |group_id, epoch, secret| {
                 listener_ring.insert_epoch(group_id, epoch, secret);
             }));
+            mls_session.set_commit_policy(commit_policy::membership_policy(Arc::clone(&db)));
             ring.retain_groups(&mls_session.active_groups());
             if let Ok(entries) = KeyValueRepo::list(&db.connection()) {
                 if entries.iter().any(|e| e.key == KV_NO_STORE_DEFAULT && e.value == "1") {
@@ -3428,10 +3430,10 @@ impl AlphaMessengerCore {
         let container = keys::encrypt_backup_with_key(&key, &salt, &record.params, sql.as_bytes())
             .map_err(|e| MessengerError::CryptoError { description: format!("backup encrypt: {}", e) })?;
         {
-            let mut blob = salt.to_vec();
-            blob.extend_from_slice(&key);
+            let mut blob = zeroize::Zeroizing::new(salt.to_vec());
+            blob.extend_from_slice(&key[..]);
             let conn = self.db.connection();
-            let _ = KeyValueRepo::set(&conn, KV_BACKUP_AUTO_KEY, &hex::encode(&blob));
+            let _ = KeyValueRepo::set(&conn, KV_BACKUP_AUTO_KEY, &zeroize::Zeroizing::new(hex::encode(&blob[..])));
         }
 
         tracing::info!("export_backup: wrote {} bytes (plaintext {} bytes)", container.len(), sql.len());
@@ -4145,16 +4147,16 @@ impl AlphaMessengerCore {
         })?;
         let blob = {
             let conn = self.db.connection();
-            KeyValueRepo::get(&conn, KV_BACKUP_AUTO_KEY).ok().flatten()
+            KeyValueRepo::get(&conn, KV_BACKUP_AUTO_KEY).ok().flatten().map(zeroize::Zeroizing::new)
         }
-        .and_then(|h| hex::decode(h).ok())
+        .and_then(|h| hex::decode(h.as_str()).ok().map(zeroize::Zeroizing::new))
         .ok_or_else(|| MessengerError::InvalidArgument { description: "no backup key yet — make one backup by hand first".into() })?;
         if blob.len() != keys::SALT_LEN + 32 {
             return Err(MessengerError::InternalError { description: "bad stored backup key".into() });
         }
         let mut salt = [0u8; keys::SALT_LEN];
         salt.copy_from_slice(&blob[..keys::SALT_LEN]);
-        let mut key = [0u8; 32];
+        let mut key = zeroize::Zeroizing::new([0u8; 32]);
         key.copy_from_slice(&blob[keys::SALT_LEN..]);
         self.persist_mls_storage();
         let sql = {
@@ -4164,7 +4166,6 @@ impl AlphaMessengerCore {
         };
         let container = keys::encrypt_backup_with_key(&key, &salt, &record.params, sql.as_bytes())
             .map_err(|e| MessengerError::CryptoError { description: format!("backup encrypt: {}", e) })?;
-        key.fill(0);
         self.upload_backup_container(container, true)
     }
 
@@ -15806,11 +15807,14 @@ fn sql_value(row: &rusqlite::Row<'_>, col: usize) -> rusqlite::Result<String> {
     Ok(match val {
         ValueRef::Null => "NULL".to_string(),
         ValueRef::Integer(i) => i.to_string(),
-        ValueRef::Real(f) => f.to_string(),
-        ValueRef::Text(bytes) => {
-            let s = std::str::from_utf8(bytes).unwrap_or("");
-            format!("'{}'", s.replace('\'', "''"))
-        }
+        ValueRef::Real(f) if f.is_nan() => "NULL".to_string(),
+        ValueRef::Real(f) if f.is_infinite() => if f > 0.0 { "9e999" } else { "-9e999" }.to_string(),
+        ValueRef::Real(f) => format!("{f:?}"),
+        ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
+            Ok(s) => format!("'{}'", s.replace('\'', "''")),
+            // Kept byte for byte: dropping it would lose data in the backup.
+            Err(_) => format!("CAST(X'{}' AS TEXT)", hex::encode(bytes)),
+        },
         ValueRef::Blob(b) => {
             let hex = b.iter().map(|byte| format!("{:02x}", byte)).collect::<String>();
             format!("X'{}'", hex)
@@ -17334,4 +17338,23 @@ fn local_copy_of(slim: &serde_json::Value, original: &serde_json::Value, externa
     let path = original.get("local_path").cloned();
     if let (Some(m), Some(p)) = (local.as_object_mut(), path) { m.insert("local_path".into(), p); }
     Some(local.to_string())
+}
+
+#[cfg(test)]
+mod dump_values {
+    #[test]
+    fn every_stored_value_survives_the_dump() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE t(v); INSERT INTO t VALUES (1.5), (9e999), (-9e999), (CAST(X'ff41' AS TEXT)), ('it''s'), (X'00ff');").unwrap();
+        let mut st = c.prepare("SELECT v, rowid FROM t").unwrap();
+        let mut rows = st.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let literal = super::sql_value(row, 0).unwrap();
+            let rowid: i64 = row.get(1).unwrap();
+            let same: bool = c.query_row(
+                &format!("SELECT ({literal}) IS v AND typeof({literal}) = typeof(v) FROM t WHERE rowid = ?1"),
+                [rowid], |r| r.get(0)).unwrap();
+            assert!(same, "{literal}");
+        }
+    }
 }

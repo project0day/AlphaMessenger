@@ -4,6 +4,7 @@
 //! so that it can be shared across threads. The database file is encrypted
 //! at rest using SQLCipher with a passphrase supplied at open time.
 
+use zeroize::Zeroizing;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -118,8 +119,8 @@ impl DatabasePool {
         // Use hex-encoded passphrase with x'...' notation to avoid SQL injection.
         // This prevents any quotes, semicolons, or other special characters in the
         // passphrase from being interpreted as SQL.
-        let hex_key = hex::encode(passphrase.as_bytes());
-        conn.execute_batch(&format!("PRAGMA key = \"x'{hex_key}'\";"))
+        let hex_key = Zeroizing::new(hex::encode(passphrase.as_bytes()));
+        conn.execute_batch(&Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex_key.as_str())))
             .map_err(|_| DatabaseError::DecryptionFailed)?;
 
         Self::verify_configure_migrate(conn, path)
@@ -139,7 +140,7 @@ impl DatabasePool {
             path: path.display().to_string(),
             source: e,
         })?;
-        conn.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
+        conn.execute_batch(&Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", key.as_str())))
             .map_err(|_| DatabaseError::DecryptionFailed)?;
         Self::verify_configure_migrate(conn, path)
     }
@@ -170,7 +171,7 @@ impl DatabasePool {
     /// wrapper that locks for you.
     pub fn rekey_conn(conn: &Connection, new_raw_key_hex: &str) -> Result<()> {
         let key = Self::validate_raw_key_hex(new_raw_key_hex)?;
-        conn.execute_batch(&format!("PRAGMA rekey = \"x'{key}'\";"))
+        conn.execute_batch(&Zeroizing::new(format!("PRAGMA rekey = \"x'{}'\";", key.as_str())))
             .map_err(|_| DatabaseError::DecryptionFailed)?;
         // Verify the new key works by forcing SQLCipher to read a page.
         conn.execute_batch("SELECT count(*) FROM sqlite_master;")
@@ -182,13 +183,13 @@ impl DatabasePool {
     /// Validate that `raw_key_hex` is exactly 64 lowercase hex chars (32 bytes)
     /// and return it. Rejects anything else so a malformed key can never be
     /// interpolated into a PRAGMA.
-    fn validate_raw_key_hex(raw_key_hex: &str) -> Result<String> {
+    fn validate_raw_key_hex(raw_key_hex: &str) -> Result<Zeroizing<String>> {
         let ok = raw_key_hex.len() == 64
             && raw_key_hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
         if !ok {
             return Err(DatabaseError::DecryptionFailed);
         }
-        Ok(raw_key_hex.to_string())
+        Ok(Zeroizing::new(raw_key_hex.to_string()))
     }
 
     /// Shared tail of every open path: verify the key works, enable FK + WAL,
@@ -330,7 +331,7 @@ impl DatabasePool {
             source: e,
         })?;
         conn2
-            .execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
+            .execute_batch(&Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", key.as_str())))
             .map_err(|_| DatabaseError::DecryptionFailed)?;
         Self::run_integrity_battery(&conn2, identity_kv_key)?;
         conn2.close().map_err(|(_c, e)| DatabaseError::Sqlite(e))?;

@@ -163,10 +163,10 @@ pub fn derive_backup_key(
     password: &str,
     salt: &[u8; SALT_LEN],
     params: &KdfParams,
-) -> Result<[u8; 32], BackupError> {
+) -> Result<zeroize::Zeroizing<[u8; 32]>, BackupError> {
     let master = derive_master_key(password, salt, params)
         .map_err(|e| BackupError::InvalidParams(e.to_string()))?;
-    Ok(*derive_subkey(&master, KDF_INFO_BACKUP).as_bytes())
+    Ok(zeroize::Zeroizing::new(*derive_subkey(&master, KDF_INFO_BACKUP).as_bytes()))
 }
 
 /// Seal with an already derived key. The container is identical in format to
@@ -372,7 +372,7 @@ mod tests {
         let salt = crate::generate_salt();
         let key = derive_backup_key("pw", &salt, &p).unwrap();
         let nonce = [5u8; NONCE_LEN];
-        let ct = XChaCha20Poly1305::new_from_slice(&key).unwrap()
+        let ct = XChaCha20Poly1305::new_from_slice(&key[..]).unwrap()
             .encrypt(XNonce::from_slice(&nonce), b"old".as_slice()).unwrap();
         let header = BackupHeader { version: 1, reserved: 0, params: p, salt, nonce };
         let file = [header.to_bytes().as_slice(), &ct].concat();

@@ -171,16 +171,10 @@ object NostrEmojiImport {
     }
 
     private fun fetch(url: String, tor: Boolean): ByteArray? = runCatching {
-        val u = java.net.URL(url)
         val proxy = if (tor) com.alphamessenger.data.EmbeddedTor.proxy() else java.net.Proxy.NO_PROXY
         // The set's author picks these URLs: public https only, no redirect elsewhere.
-        com.alphamessenger.util.PublicHttp.requirePublic(u, proxy)
-        val conn = u.openConnection(proxy) as java.net.HttpURLConnection
-        conn.instanceFollowRedirects = false
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 15_000
-        try {
-            if (conn.responseCode !in 200..299) return null
+        com.alphamessenger.util.PublicHttp.get(url, proxy, emptyMap(), connectMs = 15_000, readMs = 15_000, maxRedirects = 0).use { conn ->
+            if (conn.code !in 200..299) return null
             conn.inputStream.use { input ->
                 val out = java.io.ByteArrayOutputStream()
                 val buf = ByteArray(16 * 1024)
@@ -192,7 +186,7 @@ object NostrEmojiImport {
                 }
                 out.toByteArray()
             }
-        } finally { conn.disconnect() }
+        }
     }.getOrNull()
 
     /** Decode (first frame of an animation) and fit into a transparent 512×512. */

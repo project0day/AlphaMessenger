@@ -88,6 +88,16 @@ pub fn sender_pubkey(conn: &Connection, chat_id: &str, sig_hex: &str) -> Option<
     KeyValueRepo::get(conn, &format!("dir:{chat_id}:{sig_hex}")).ok().flatten().filter(|v| !v.is_empty())
 }
 
+/// A peer seen with post-quantum keys never gets a classic chat again: a relay
+/// hiding those keys must not be able to downgrade the next one.
+pub fn mark_post_quantum_peer(conn: &Connection, pk_hex: &str) {
+    let _ = KeyValueRepo::set(conn, &format!("pq_peer:{pk_hex}"), "1");
+}
+
+pub fn is_post_quantum_peer(conn: &Connection, pk_hex: &str) -> bool {
+    KeyValueRepo::get(conn, &format!("pq_peer:{pk_hex}")).ok().flatten().is_some()
+}
+
 /// Members whose leaf is signed by their Nostr key: that key is who they are
 /// in this chat, whatever an adder or a directory said before.
 pub fn record_proven(conn: &Connection, chat_id: &str, proven: &[(String, String)]) {

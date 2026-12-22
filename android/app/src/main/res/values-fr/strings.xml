@@ -754,6 +754,7 @@ Nostr sert de transport.</string>
     <string name="editor_action_crop">Rogner</string>
     <string name="editor_action_draw">Dessiner</string>
     <string name="editor_action_sticker">Sticker</string>
+    <string name="editor_action_text">Texte</string>
     <string name="editor_draw_title">Dessin</string>
     <string name="editor_undo">Annuler</string>
     <string name="editor_tab_emoji">Emoji</string>
@@ -1099,6 +1100,7 @@ Nostr sert de transport.</string>
     <string name="attach_all_photos">Toutes les photos</string>
     <string name="attach_folders">Dossiers</string>
     <string name="attach_geo">Position</string>
+    <string name="attach_drawing">Dessin</string>
     <string name="attach_secret">Secret</string>
     <string name="attach_permission_media">Autoriser l\'accès aux photos et vidéos</string>
     <string name="perm_allow">Autoriser</string>
@@ -2542,6 +2544,8 @@ Nostr sert de transport.</string>
     <string name="privacy_section_screen">Écran</string>
     <string name="privacy_screen_security">Sécurité de l\'écran</string>
     <string name="privacy_screen_security_hint">Ni captures ni enregistrement d\'écran dans les discussions, et aucun contenu dans la liste des applications récentes. Les discussions secrètes et les canaux protégés le sont toujours.</string>
+    <string name="privacy_incognito_keyboard">Clavier incognito</string>
+    <string name="privacy_incognito_keyboard_hint">Demander au clavier de ne pas apprendre ni mémoriser ce que vous écrivez dans les messages. Certains claviers peuvent l\'ignorer.</string>
     <!-- App updates and Alpha notices -->
     <string name="media_quality_photo_title">Qualité photo</string>
     <string name="media_quality_original_short">Original</string>

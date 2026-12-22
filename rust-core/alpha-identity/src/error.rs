@@ -38,46 +38,6 @@ pub enum IdentityError {
     NotFound(String),
 }
 
-/// Errors specific to key vault operations.
-#[derive(Error, Debug)]
-pub enum KeyVaultError {
-    /// Failed to encrypt the vault data.
-    #[error("encryption failed: {0}")]
-    EncryptionFailed(String),
-
-    /// Failed to decrypt the vault data.
-    #[error("decryption failed: {0}")]
-    DecryptionFailed(String),
-
-    /// Key derivation failed.
-    #[error("key derivation failed: {0}")]
-    KeyDerivationFailed(String),
-
-    /// Vault file I/O error.
-    #[error("I/O error: {0}")]
-    IoError(#[from] std::io::Error),
-
-    /// Serialization error within the vault.
-    #[error("serialization error: {0}")]
-    SerializationError(String),
-
-    /// Deserialization error within the vault.
-    #[error("deserialization error: {0}")]
-    DeserializationError(String),
-
-    /// Invalid passphrase for vault unlock.
-    #[error("invalid passphrase: decryption integrity check failed")]
-    InvalidPassphrase,
-
-    /// Corrupted vault file (unexpected format or size).
-    #[error("corrupted vault file: {0}")]
-    CorruptedVault(String),
-
-    /// Invalid old passphrase when changing passphrase.
-    #[error("invalid old passphrase")]
-    OldPassphraseMismatch,
-}
-
 /// Errors specific to Nostr identity operations.
 #[derive(Error, Debug)]
 pub enum NostrIdentityError {

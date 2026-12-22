@@ -47,38 +47,10 @@ import com.alphamessenger.ui.theme.AlphaTheme
 /** Tor's violet: the mark of everything that goes only through Tor. */
 val SecretViolet = Color(0xFF8B6CF6)
 
-private fun outlineIcon(name: String, vararg paths: String, dots: List<String> = emptyList()): ImageVector =
-    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
-        paths.forEach {
-            addPath(
-                pathData = androidx.compose.ui.graphics.vector.addPathNodes(it),
-                stroke = androidx.compose.ui.graphics.SolidColor(Color.Black),
-                strokeLineWidth = 1.6f,
-                strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
-                strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round,
-            )
-        }
-        dots.forEach {
-            addPath(pathData = androidx.compose.ui.graphics.vector.addPathNodes(it), fill = androidx.compose.ui.graphics.SolidColor(Color.Black))
-        }
-    }.build()
-
-/** Tor's onion, drawn small and calm. */
-private val OnionIcon: ImageVector by lazy {
-    outlineIcon(
-        "Onion",
-        "M12 4c-0.5 1.9-1.8 3.1-3.4 4.3C6.4 9.9 5 12 5 14.5 5 18.1 8.1 21 12 21s7-2.9 7-6.5c0-2.5-1.4-4.6-3.6-6.2C13.8 7.1 12.5 5.9 12 4z",
-        "M12 7.5c-0.3 1.5-1.2 2.5-2.2 3.5-1.1 1.1-1.8 2.3-1.8 3.8 0 2.3 1.8 4.1 4 4.1",
-        "M12 7.5c0.3 1.5 1.2 2.5 2.2 3.5 1.1 1.1 1.8 2.3 1.8 3.8 0 2.3-1.8 4.1-4 4.1",
-        "M12 11v7.8",
-        "M12 4c0-1 0.6-1.8 1.6-2.3",
-    )
-}
-
 /** The secret chat's mark everywhere: Tor's onion. */
 @Composable
 fun SecretMark(tint: Color = SecretViolet, size: Dp = 22.dp) {
-    Icon(OnionIcon, null, tint = tint, modifier = Modifier.size(size))
+    Icon(com.alphamessenger.ui.components.OnionVector, null, tint = tint, modifier = Modifier.size(size))
 }
 
 /** The profile's entry to a secret chat with this contact. */

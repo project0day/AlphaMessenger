@@ -194,6 +194,13 @@ fun PrivacyScreen(
                 onCheckedChange = { com.alphamessenger.ui.components.ScreenSecurity.setAlways(screenCtx, it) },
                 icon = com.alphamessenger.ui.icons.AlphaIcons.Outlined.Lock,
             )
+            OptionSwitchRow(
+                title = stringResource(R.string.privacy_incognito_keyboard),
+                subtitle = stringResource(R.string.privacy_incognito_keyboard_hint),
+                checked = com.alphamessenger.util.IncognitoKeyboard.enabled,
+                onCheckedChange = { com.alphamessenger.util.IncognitoKeyboard.set(screenCtx, it) },
+                icon = com.alphamessenger.ui.icons.AlphaIcons.Outlined.Keyboard,
+            )
         }
 
         // --- Calls ---

@@ -2786,11 +2786,11 @@ impl NostrRelayClient {
 
         let events = self
             .client
-            .fetch_events(filter, timeout)
+            .fetch_events(filter.clone(), timeout)
             .await
             .map_err(|e| TransportError::QueryFailed(e.to_string()))?;
 
-        Ok(events.to_vec())
+        Ok(answers_to(&filter, events))
     }
 
     /// A query that leaves no trace of who asked: a separate, short-lived
@@ -2804,11 +2804,11 @@ impl NostrRelayClient {
         }
         client.connect().await;
         let events = client
-            .fetch_events(filter, timeout)
+            .fetch_events(filter.clone(), timeout)
             .await
             .map_err(|e| TransportError::QueryFailed(e.to_string()));
         client.shutdown().await;
-        Ok(events?.to_vec())
+        Ok(answers_to(&filter, events?))
     }
 
     /// The well-known relays that are NOT already among ours: copies go only
@@ -2875,12 +2875,12 @@ impl NostrRelayClient {
 
         // One filter per REQ: the filters are asked side by side, the answers merged.
         let answers = futures_util::future::join_all(
-            filters.into_iter().map(|f| self.client.fetch_events(f, timeout)),
+            filters.iter().map(|f| self.client.fetch_events(f.clone(), timeout)),
         ).await;
         let mut seen = std::collections::HashSet::new();
         let mut events = Vec::new();
-        for answer in answers {
-            for e in answer.map_err(|e| TransportError::QueryFailed(e.to_string()))? {
+        for (filter, answer) in filters.iter().zip(answers) {
+            for e in answers_to(filter, answer.map_err(|e| TransportError::QueryFailed(e.to_string()))?) {
                 if seen.insert(e.id) { events.push(e); }
             }
         }
@@ -3212,8 +3212,45 @@ fn refuses_one_off_keys(url: &str) -> bool {
     }
 }
 
+/// The events of a query answer that the query asked for. A relay may send any
+/// validly signed event, and the pool checks signatures, not filters (the filter
+/// check is off: it drops late copies of live events). Time bounds are not
+/// checked: gift wraps carry deliberately backdated times.
+fn answers_to(filter: &Filter, events: impl IntoIterator<Item = Event>) -> Vec<Event> {
+    let opts = nostr::filter::MatchEventOptions { since: false, until: false, nip50: false, ..nostr::filter::MatchEventOptions::new() };
+    let mut dropped = 0usize;
+    let kept = events.into_iter().filter(|e| {
+        let ok = filter.match_event(e, opts);
+        if !ok { dropped += 1; }
+        ok
+    }).collect();
+    if dropped > 0 {
+        tracing::warn!("query answer: {dropped} event(s) outside the filter dropped");
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_query_answer_keeps_only_what_was_asked() {
+        let bob = nostr::Keys::generate();
+        let mallory = nostr::Keys::generate();
+        let kp = |k: &nostr::Keys| nostr::EventBuilder::new(nostr::Kind::MlsKeyPackage, "kp")
+            .tags([nostr::Tag::hashtag("key_package")]).sign_with_keys(k).unwrap();
+        let filter = nostr::Filter::new().kind(nostr::Kind::MlsKeyPackage).author(bob.public_key())
+            .custom_tag(nostr::SingleLetterTag::lowercase(nostr::Alphabet::T), "key_package");
+        let kept = super::answers_to(&filter, vec![kp(&bob), kp(&mallory)]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].pubkey, bob.public_key());
+
+        // A backdated event still answers a query bounded in time.
+        let old = nostr::EventBuilder::new(nostr::Kind::GiftWrap, "w")
+            .custom_created_at(nostr::Timestamp::from(1_000)).sign_with_keys(&mallory).unwrap();
+        let since = nostr::Filter::new().kind(nostr::Kind::GiftWrap).since(nostr::Timestamp::from(2_000));
+        assert_eq!(super::answers_to(&since, vec![old]).len(), 1);
+    }
+
     #[test]
     fn only_a_relay_s_rules_leave_it_out_of_one_off_publishes() {
         assert!(super::is_policy_refusal("Policy violated and pubkey is not in our web of trust."));

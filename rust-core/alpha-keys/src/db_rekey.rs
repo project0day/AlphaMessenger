@@ -67,15 +67,6 @@ pub fn derive_database_key(
     Ok(derive_subkey(&master, KDF_INFO_DB))
 }
 
-/// The SQLCipher PRAGMA-key string for a raw 32-byte key.
-///
-/// SQLCipher accepts a raw key as `x'<64 hex chars>'` (the `x'…'` form bypasses
-/// the KDF entirely — we've already done Argon2id ourselves). Hex is lowercase.
-pub fn pragma_key_for(key: &SecretKey) -> String {
-    let hex = hex::encode(key.as_bytes());
-    format!("x'{hex}'")
-}
-
 /// Make a timestamped backup path next to the DB file: `<db>.prekey-bak`.
 /// This is the file we restore from if the rekey verification fails.
 pub fn backup_path_for(db_path: &Path) -> PathBuf {
@@ -166,19 +157,6 @@ mod tests {
         let master = derive_master_key("pw", &salt, &p).unwrap();
         let db_key = derive_database_key("pw", &salt, &p).unwrap();
         assert_ne!(master.as_bytes(), db_key.as_bytes(), "DB key must be HKDF-isolated from master");
-    }
-
-    #[test]
-    fn pragma_key_format_is_raw_hex() {
-        let salt = generate_salt();
-        let p = KdfParams { m_cost: 8, t_cost: 1, p_cost: 1, output_len: 32 };
-        let key = derive_database_key("pw", &salt, &p).unwrap();
-        let s = pragma_key_for(&key);
-        assert!(s.starts_with("x'") && s.ends_with('\''), "expected x'…' form, got {s}");
-        // 32 bytes → 64 hex chars, plus 3 wrapper chars = 67.
-        assert_eq!(s.len(), 67);
-        let hex = &s[2..66];
-        assert!(hex.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]

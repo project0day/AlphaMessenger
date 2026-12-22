@@ -32,6 +32,9 @@ pub enum MlsError {
     #[error("A leaf's credential does not prove its owner: {0}")]
     ForgedLeaf(String),
 
+    #[error("Commit refused by the chat's rules: {0}")]
+    CommitRefused(String),
+
     #[error("Receive message failed: {0}")]
     ReceiveMessage(String),
 

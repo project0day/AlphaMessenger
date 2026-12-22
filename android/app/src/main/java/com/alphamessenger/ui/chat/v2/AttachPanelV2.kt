@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
@@ -407,6 +408,10 @@ fun AttachPanelV2(
                 ) {
                     AttachAction(stringResource(R.string.perm_camera), AlphaIcons.Outlined.CameraAlt, Color(0xFF3D8BFD), colors, onCamera)
                     AttachAction(stringResource(R.string.media_kind_file), AlphaIcons.Outlined.Folder, Color(0xFF2FB36B), colors, onFile)
+                    AttachAction(stringResource(R.string.attach_drawing), AlphaIcons.Outlined.Brush, Color(0xFFE5508A), colors) {
+                        com.alphamessenger.ui.media.editor.SketchUi.open = true
+                        onClose()
+                    }
                     if (!mediaOnly) {
                         AttachAction(stringResource(R.string.media_kind_music), AlphaIcons.Outlined.MusicNote, Color(0xFFF2832C), colors, onMusic)
                         AttachAction(stringResource(R.string.attach_geo), AlphaIcons.Outlined.LocationOn, Color(0xFF22A6D6), colors, onLocation)
@@ -420,10 +425,10 @@ fun AttachPanelV2(
 }
 
 @Composable
-private fun AttachAction(label: String, icon: ImageVector, tint: Color, colors: AlphaColorScheme, onClick: () -> Unit) {
+private fun RowScope.AttachAction(label: String, icon: ImageVector, tint: Color, colors: AlphaColorScheme, onClick: () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.width(58.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(vertical = 4.dp),
+        modifier = Modifier.weight(1f).widthIn(max = 64.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(vertical = 4.dp),
     ) {
         Box(modifier = Modifier.size(48.dp).clip(CircleShape).background(tint), contentAlignment = Alignment.Center) {
             Icon(icon, label, tint = Color.White, modifier = Modifier.size(23.dp))

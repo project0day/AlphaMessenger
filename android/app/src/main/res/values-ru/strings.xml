@@ -756,6 +756,7 @@ Nostr используется как транспорт.</string>
     <string name="editor_action_crop">Обрезать</string>
     <string name="editor_action_draw">Рисовать</string>
     <string name="editor_action_sticker">Стикер</string>
+    <string name="editor_action_text">Текст</string>
     <string name="editor_draw_title">Рисование</string>
     <string name="editor_undo">Отменить</string>
     <string name="editor_tab_emoji">Эмодзи</string>
@@ -1109,6 +1110,7 @@ Nostr используется как транспорт.</string>
     <string name="attach_all_photos">Все фото</string>
     <string name="attach_folders">Папки</string>
     <string name="attach_geo">Гео</string>
+    <string name="attach_drawing">Рисунок</string>
     <string name="attach_secret">Секрет</string>
     <string name="attach_permission_media">Разрешите доступ к фото и видео</string>
     <string name="perm_allow">Разрешить</string>
@@ -2573,6 +2575,8 @@ Nostr используется как транспорт.</string>
     <string name="privacy_section_screen">Экран</string>
     <string name="privacy_screen_security">Защита экрана</string>
     <string name="privacy_screen_security_hint">Запретить снимки и запись экрана во всех чатах и скрыть содержимое в списке недавних приложений. Секретные чаты и защищённые каналы защищены всегда.</string>
+    <string name="privacy_incognito_keyboard">Инкогнито-клавиатура</string>
+    <string name="privacy_incognito_keyboard_hint">Просить клавиатуру не запоминать и не обучаться на том, что вы пишете в сообщениях. Некоторые клавиатуры могут это игнорировать.</string>
     <!-- App updates and Alpha notices -->
     <string name="media_quality_photo_title">Качество фото</string>
     <string name="media_quality_original_short">Оригинал</string>

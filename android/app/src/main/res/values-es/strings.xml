@@ -752,6 +752,7 @@ Nostr se usa como transporte.</string>
     <string name="editor_action_crop">Recortar</string>
     <string name="editor_action_draw">Dibujar</string>
     <string name="editor_action_sticker">Sticker</string>
+    <string name="editor_action_text">Texto</string>
     <string name="editor_draw_title">Dibujo</string>
     <string name="editor_undo">Deshacer</string>
     <string name="editor_tab_emoji">Emoji</string>
@@ -1092,6 +1093,7 @@ Nostr se usa como transporte.</string>
     <string name="attach_all_photos">Todas las fotos</string>
     <string name="attach_folders">Carpetas</string>
     <string name="attach_geo">Ubicación</string>
+    <string name="attach_drawing">Dibujo</string>
     <string name="attach_secret">Secreto</string>
     <string name="attach_permission_media">Permite el acceso a fotos y vídeos</string>
     <string name="perm_allow">Permitir</string>
@@ -2530,6 +2532,8 @@ Nostr se usa como transporte.</string>
     <string name="privacy_section_screen">Pantalla</string>
     <string name="privacy_screen_security">Seguridad de pantalla</string>
     <string name="privacy_screen_security_hint">Sin capturas ni grabación de pantalla en ningún chat y sin contenido en la lista de apps recientes. Los chats secretos y canales protegidos siempre están protegidos.</string>
+    <string name="privacy_incognito_keyboard">Teclado de incógnito</string>
+    <string name="privacy_incognito_keyboard_hint">Pedir al teclado que no aprenda ni recuerde lo que escribes en los mensajes. Algunos teclados pueden ignorarlo.</string>
     <!-- App updates and Alpha notices -->
     <string name="media_quality_photo_title">Calidad de la foto</string>
     <string name="media_quality_original_short">Original</string>

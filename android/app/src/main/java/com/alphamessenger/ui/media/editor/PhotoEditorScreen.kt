@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -57,6 +58,8 @@ fun PhotoEditorScreen(
     item: MediaDraftItem,
     colors: AlphaColorScheme,
     onCancel: () -> Unit,
+    /** A blank sheet to draw on: opens on the brush, and Done finishes at once. */
+    sketch: Boolean = false,
     /** The edits and the photo they apply to (the draft's own, or a cropped copy). */
     onApply: (PhotoEditState, MediaDraftItem) -> Unit,
 ) {
@@ -64,12 +67,24 @@ fun PhotoEditorScreen(
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var source by remember(item.id) { mutableStateOf(item) }
     var state by remember(item.id) { mutableStateOf(PhotoEditState.of(item)) }
-    var drawing by remember(item.id) { mutableStateOf(false) }
+    var drawing by remember(item.id) { mutableStateOf(sketch) }
     // The brush and the sticker in hand.
-    var brush by remember { mutableStateOf(BRUSH_COLORS[3]) }
+    var brush by remember { mutableStateOf(if (sketch) Color.Black else BRUSH_COLORS[3]) }
     var brushWidth by remember { mutableStateOf(BRUSH_WIDTHS[1]) }
     var picked by remember(item.id) { mutableStateOf<Int?>(null) }
     var pickSticker by remember { mutableStateOf(false) }
+    // Earlier drawings, newest last: one step back for every change of any kind.
+    val history = remember(item.id) { androidx.compose.runtime.mutableStateListOf<PhotoMarkup>() }
+    // The caption being written: its index, or NEW_TEXT for a new one.
+    var editingText by remember(item.id) { mutableStateOf<Int?>(null) }
+    // A new caption starts with the look of the last one.
+    var textLook by remember {
+        mutableStateOf(PhotoMarkup.Sticker(text = "", y = 0.4f, size = NEW_TEXT_SIZE, color = android.graphics.Color.WHITE))
+    }
+    val change = { m: PhotoMarkup ->
+        history.add(state.markup)
+        state = state.withMarkup(m)
+    }
 
     // The cropper bakes the frame, turn and flip into a new file: from then on
     // that file is the photo, and those edits start over from it.
@@ -114,7 +129,11 @@ fun PhotoEditorScreen(
     }
 
     BackHandler {
-        if (drawing) drawing = false else onCancel()
+        when {
+            editingText != null -> editingText = null
+            drawing -> drawing = false
+            else -> onCancel()
+        }
     }
 
     Box(
@@ -134,7 +153,7 @@ fun PhotoEditorScreen(
                 title = if (drawing) stringResource(R.string.editor_draw_title) else null,
                 accent = colors.accent,
                 onBack = { if (drawing) drawing = false else onCancel() },
-                onDone = { if (drawing) drawing = false else onApply(state, source) },
+                onDone = { if (drawing && !sketch) drawing = false else onApply(state, source) },
             )
 
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -146,7 +165,9 @@ fun PhotoEditorScreen(
                     // NO padding: the drawing layer is placed in THIS Box's coordinates.
                     modifier = Modifier.fillMaxSize(),
                     onFrame = { frame = it },
-                    markup = state.markup,
+                    markup = editingText?.takeIf { it != NEW_TEXT }
+                        ?.let { i -> state.markup.copy(stickers = state.markup.stickers.filterIndexed { j, _ -> j != i }) }
+                        ?: state.markup,
                 )
 
                 if (frame.width > 0f) {
@@ -158,25 +179,41 @@ fun PhotoEditorScreen(
                         brushWidth = brushWidth,
                         selected = picked,
                         onSelect = { picked = it },
+                        onBegin = { history.add(it) },
                         onMarkup = { state = state.withMarkup(it) },
+                        onEditText = { editingText = it },
                     )
                 }
             }
 
             if (drawing) {
-                DrawBar(
+                MarkupTools(
                     color = brush,
                     width = brushWidth,
-                    canUndo = state.markup.strokes.isNotEmpty(),
-                    onColor = { brush = it },
+                    canUndo = history.isNotEmpty(),
+                    onColor = { c ->
+                        brush = c
+                        // A selected caption takes the colour too.
+                        val i = picked
+                        val k = i?.let { state.markup.stickers.getOrNull(it) }
+                        if (i != null && k != null && k.isText) {
+                            change(state.markup.copy(stickers = state.markup.stickers.toMutableList().apply { set(i, k.copy(color = c.toArgb())) }))
+                        }
+                    },
                     onWidth = { brushWidth = it },
-                    onUndo = { state = state.withMarkup(state.markup.copy(strokes = state.markup.strokes.dropLast(1))) },
+                    onText = { picked = null; editingText = NEW_TEXT },
+                    onSticker = { pickSticker = true },
+                    onUndo = {
+                        picked = null
+                        state = state.withMarkup(history.removeAt(history.lastIndex))
+                    },
                     modifier = Modifier.navigationBarsPadding(),
                 )
             } else {
                 EditorActionBar(
                     actions = listOf(
                         EditorAction("draw", EditorIcons.Draw, stringResource(R.string.editor_action_draw)) { picked = null; drawing = true },
+                        EditorAction("text", AlphaIcons.Outlined.TextFields, stringResource(R.string.editor_action_text)) { picked = null; editingText = NEW_TEXT },
                         EditorAction("sticker", EditorIcons.Sticker, stringResource(R.string.editor_action_sticker)) { pickSticker = true },
                         EditorAction("crop", EditorIcons.Crop, stringResource(R.string.editor_action_crop)) {
                             picked = null
@@ -191,6 +228,7 @@ fun PhotoEditorScreen(
                         },
                         EditorAction("reset", EditorIcons.Reset, stringResource(R.string.editor_action_reset)) {
                             source = item
+                            history.clear()
                             state = state.reset()
                         },
                     ),
@@ -199,23 +237,46 @@ fun PhotoEditorScreen(
                 )
             }
         }
+
+        editingText?.let { at ->
+            val existing = state.markup.stickers.getOrNull(at)
+            TextEditOverlay(
+                initial = existing ?: textLook.copy(text = "", color = brush.toArgb()),
+                onDone = { done ->
+                    val list = state.markup.stickers.toMutableList()
+                    when {
+                        existing == null && done != null -> {
+                            change(state.markup.copy(stickers = list + done))
+                            picked = state.markup.stickers.lastIndex
+                        }
+                        existing != null && done == null -> { list.removeAt(at); change(state.markup.copy(stickers = list)); picked = null }
+                        existing != null && done != null && done != existing -> { list[at] = done; change(state.markup.copy(stickers = list)) }
+                    }
+                    if (done != null) textLook = done.copy(x = 0.5f, y = 0.4f, size = NEW_TEXT_SIZE, rotation = 0f)
+                    editingText = null
+                },
+            )
+        }
     }
 
     if (pickSticker) {
         // A new one lands in the middle, a little turned, and is the one in hand.
         val add = { k: PhotoMarkup.Sticker ->
-            state = state.withMarkup(state.markup.copy(stickers = state.markup.stickers + k))
+            change(state.markup.copy(stickers = state.markup.stickers + k))
             picked = state.markup.stickers.lastIndex
             pickSticker = false
         }
         StickerPickSheet(
             colors = colors,
             onEmoji = { e -> add(PhotoMarkup.Sticker(emoji = e, size = 0.28f, rotation = -6f)) },
-            onSticker = { f -> add(PhotoMarkup.Sticker(path = f, size = 0.34f, rotation = -6f)) },
+            onSticker = { f, small -> add(PhotoMarkup.Sticker(path = f, size = if (small) 0.16f else 0.34f, rotation = -6f)) },
             onDismiss = { pickSticker = false },
         )
     }
 }
+
+/** [PhotoEditorScreen]'s marker for a caption not yet in the drawing. */
+private const val NEW_TEXT = -1
 
 /**
  * The cropper opens on the photo as it is shown here: the user's turn and

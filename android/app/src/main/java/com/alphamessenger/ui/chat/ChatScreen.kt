@@ -2841,6 +2841,10 @@ fun ChatScreen(
         )
     }
 
+    if (com.alphamessenger.ui.media.editor.SketchUi.open) {
+        com.alphamessenger.ui.media.editor.SketchFlow(colors, draft, onAdded = { previewOpen = true })
+    }
+
     if (showLocationOffDialog) LocationOffDialog(overlays, colors, locationSettings)
 
     // Map picker — choose any point on the map and send it.

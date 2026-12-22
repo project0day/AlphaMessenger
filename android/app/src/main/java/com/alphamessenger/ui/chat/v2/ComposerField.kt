@@ -102,6 +102,7 @@ class ComposerEditText(context: Context, attrs: AttributeSet?) : EditText(contex
     // it is a single point again.
     override fun onCreateInputConnection(outAttrs: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? {
         val ic = super.onCreateInputConnection(outAttrs) ?: return null
+        com.alphamessenger.util.IncognitoKeyboard.applyTo(outAttrs)
         return object : android.view.inputmethod.InputConnectionWrapper(ic, false) {
             override fun getCursorCapsMode(reqModes: Int): Int =
                 if (selectionStart != selectionEnd) 0 else super.getCursorCapsMode(reqModes)

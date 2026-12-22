@@ -44,7 +44,7 @@ pub use backup::{
 pub mod db_rekey;
 pub use db_rekey::{
     backup_db_file, backup_path_for, derive_database_key, discard_backup,
-    pragma_key_for, restore_db_file, RekeyError, RekeyOutcome,
+    restore_db_file, RekeyError, RekeyOutcome,
 };
 
 // ─────────────────────────────────────────────────────────────────────

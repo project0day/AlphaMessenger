@@ -20,9 +20,5 @@ base64 = { workspace = true }
 tls_codec = { workspace = true }
 nostr = { workspace = true }
 zeroize = { workspace = true }
-argon2 = { workspace = true }
-
-# AES-256-GCM for key vault encryption
-aes-gcm = "0.10"
 # SHA-256 (still used for misc hashing)
 sha2 = "0.10"

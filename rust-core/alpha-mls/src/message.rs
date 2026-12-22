@@ -19,6 +19,29 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A leaf as a commit policy sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeafRef {
+    pub credential: Vec<u8>,
+    pub signature_key: Vec<u8>,
+}
+
+/// What a received commit would change, judged before it is merged.
+#[derive(Debug, Clone)]
+pub struct CommitView {
+    /// `None` when the committer is not a member (external commit).
+    pub committer: Option<LeafRef>,
+    pub added: Vec<LeafRef>,
+    /// Leaves as they stand before the commit.
+    pub removed: Vec<LeafRef>,
+    /// Proposals beyond add, remove and update (extensions, PSK, re-init, ...).
+    pub other_proposals: bool,
+}
+
+/// Decides whether a commit in a group may be merged; `Err` carries why not.
+pub type CommitPolicy = Box<dyn Fn(&[u8], &CommitView) -> Result<(), String> + Send + Sync>;
+
+
 /// Identifies the sender of an MLS message within a group.
 ///
 /// This is extracted from the MLS leaf-node credential when a message

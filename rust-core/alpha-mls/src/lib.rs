@@ -43,7 +43,7 @@ pub use epoch_manager::{EpochGap, EpochTracker};
 pub use group::AlphaGroup;
 pub use key_package::AlphaKeyPackage;
 pub use leaf_binding::LeafVerdict;
-pub use message::{GroupMember, ReceivedMessage, SenderId};
+pub use message::{CommitPolicy, CommitView, GroupMember, LeafRef, ReceivedMessage, SenderId};
 pub use padding::{MessagePadder, PADDING_BUCKETS};
 pub use provider::{AlphaCryptoProvider, AlphaMlsProvider, SqlCipherStorageProvider};
 pub use session::{group_storage_marker, AddMemberResult, DirectChatResult, EpochListener, GroupInfoSnapshot, MlsSessionManager, Persona, TRANSPORT_EXPORTER_LABEL};
@@ -495,6 +495,7 @@ mod fork_stress_tests {
 mod leaf_binding_tests {
     use crate::credential::AlphaCredential;
     use crate::error::MlsError;
+    use crate::message::ReceivedMessage;
     use crate::group::AlphaGroup;
     use crate::key_package::AlphaKeyPackage;
     use crate::leaf_binding;
@@ -604,6 +605,55 @@ mod leaf_binding_tests {
         let mut m = group_of(&mallory);
         let (_, welcome) = raw_add(&mut m, &mallory, &[kp(&alice), kp(&fake_bob(&bob))]);
         assert!(matches!(AlphaGroup::join_from_welcome(&alice.provider, &welcome), Err(MlsError::ForgedLeaf(_))));
+    }
+
+    #[test]
+    fn a_member_s_remove_proposal_never_rides_in_the_admin_s_commit() {
+        let alice = bound(&nostr::Keys::generate());
+        let mallory = bound(&nostr::Keys::generate());
+        let bob = bound(&nostr::Keys::generate());
+        let mut a = group_of(&alice);
+        let (_, w1) = a.add_member(&alice.provider, &alice.signer, kp(&mallory)).unwrap();
+        let mut m = AlphaGroup::join_from_welcome(&mallory.provider, &w1).unwrap();
+        let (add_bob, _) = a.add_member(&alice.provider, &alice.signer, kp(&bob)).unwrap();
+        m.receive_message(&mallory.provider, &add_bob).unwrap();
+
+        let bob_index = m.inner().members()
+            .find(|x| x.signature_key.as_slice() == bob.signer.public())
+            .map(|x| x.index).unwrap();
+        let (proposal, _) = m.inner_mut().propose_remove_member(&mallory.provider, &mallory.signer, bob_index).unwrap();
+        assert!(matches!(a.receive_message(&alice.provider, &proposal.to_bytes().unwrap()), Ok(ReceivedMessage::Proposal)));
+
+        a.inner_mut().self_update(&alice.provider, &alice.signer, LeafNodeParameters::default()).unwrap();
+        a.inner_mut().merge_pending_commit(&alice.provider).unwrap();
+        assert_eq!(a.inner().members().count(), 3, "Bob must still be in the group");
+    }
+
+    #[test]
+    fn a_commit_the_policy_refuses_is_not_merged() {
+        let alice = bound(&nostr::Keys::generate());
+        let mallory = bound(&nostr::Keys::generate());
+        let bob = bound(&nostr::Keys::generate());
+        let mut a = group_of(&alice);
+        let (_, w1) = a.add_member(&alice.provider, &alice.signer, kp(&mallory)).unwrap();
+        let mut m = AlphaGroup::join_from_welcome(&mallory.provider, &w1).unwrap();
+        let (add_bob, _) = a.add_member(&alice.provider, &alice.signer, kp(&bob)).unwrap();
+        m.receive_message(&mallory.provider, &add_bob).unwrap();
+
+        let bob_index = m.inner().members()
+            .find(|x| x.signature_key.as_slice() == bob.signer.public())
+            .map(|x| x.index).unwrap();
+        let (commit, _, _) = m.inner_mut().remove_members(&mallory.provider, &mallory.signer, &[bob_index]).unwrap();
+        let alice_sig = alice.signer.public().to_vec();
+        let policy: crate::CommitPolicy = Box::new(move |_, v: &crate::CommitView| {
+            let by_owner = v.committer.as_ref().is_some_and(|c| c.signature_key == alice_sig);
+            if v.removed.iter().any(|r| Some(r) != v.committer.as_ref()) && !by_owner { Err("not the owner".into()) } else { Ok(()) }
+        });
+        let epoch = a.epoch();
+        let r = a.receive_message_with(&alice.provider, &commit.to_bytes().unwrap(), Some(&policy));
+        assert!(matches!(r, Err(MlsError::CommitRefused(_))));
+        assert_eq!(a.epoch(), epoch);
+        assert_eq!(a.inner().members().count(), 3);
     }
 
     #[test]

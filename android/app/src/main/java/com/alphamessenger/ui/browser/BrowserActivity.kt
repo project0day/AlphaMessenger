@@ -561,8 +561,15 @@ class BrowserActivity : androidx.appcompat.app.AppCompatActivity() {
                     addCategory(Intent.CATEGORY_BROWSABLE)
                     component = null
                     selector = null
+                    // A page must never make us hand out access to our own files.
+                    flags = 0
+                    clipData = null
                 }
             } else Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            if (intent.data?.scheme.let { it == "content" || it == "file" }) {
+                Toast.makeText(this, getString(R.string.browser_no_app), Toast.LENGTH_SHORT).show()
+                return
+            }
             try {
                 startActivity(intent)
             } catch (e: ActivityNotFoundException) {

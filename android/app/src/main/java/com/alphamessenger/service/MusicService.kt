@@ -32,6 +32,7 @@ class MusicService : MediaSessionService() {
         )
         session = MediaSession.Builder(this, MusicPlayerHolder.get(this).sessionPlayer())
             .setSessionActivity(open)
+            .setCallback(TrustedControllersOnly)
             .build()
     }
 
@@ -41,5 +42,16 @@ class MusicService : MediaSessionService() {
         session?.release()
         session = null
         super.onDestroy()
+    }
+
+    /** The service is exported for the system: any other app could otherwise read what plays and drive it. */
+    private object TrustedControllersOnly : MediaSession.Callback {
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+            if (controller.isTrusted) {
+                MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+            } else {
+                android.util.Log.w("MusicService", "media controller refused: ${controller.packageName}")
+                MediaSession.ConnectionResult.reject()
+            }
     }
 }

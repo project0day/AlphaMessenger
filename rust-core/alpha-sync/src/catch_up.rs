@@ -658,6 +658,11 @@ impl CatchUpManager {
                         alpha_database::ProcessedEventsRepo::mark(&conn, &raw_event.event_id);
                     }
                     Ok(other) => tracing::debug!("Commit envelope produced {:?}", other),
+                    Err(alpha_mls::MlsError::CommitRefused(why)) => {
+                        let conn = self.db.connection();
+                        alpha_database::ProcessedEventsRepo::mark(&conn, &raw_event.event_id);
+                        tracing::warn!(target: "ACCOUNT", "commit refused: {why}");
+                    }
                     Err(e) => {
                         // --- Precise conflict classification ---
                         // Not every failed commit is interesting. Under the
@@ -848,6 +853,11 @@ impl CatchUpManager {
         }
         if staged.epoch() <= cur_epoch {
             return Err(format!("epoch {} not newer than {}", staged.epoch(), cur_epoch));
+        }
+        if mls_session.group_ciphersuite(&envelope.group_id) == Some(alpha_mls::HYBRID_CIPHERSUITE)
+            && staged.ciphersuite() != alpha_mls::HYBRID_CIPHERSUITE
+        {
+            return Err("would take the chat off its post-quantum keys".into());
         }
         let (cred, sig) = staged.sender().ok_or("no sender leaf")?;
         let made_by_sender = match leaf_binding::check(&cred, &sig) {
@@ -1280,6 +1290,9 @@ impl CatchUpManager {
                         }
                     }
                     tracing::info!("DIR_BOOTSTRAP stored for chat {chat_id}");
+                    if !from_own_device && mls_session.group_ciphersuite(&group_id) == Some(alpha_mls::HYBRID_CIPHERSUITE) {
+                        alpha_database::policy::mark_post_quantum_peer(&conn, &inviter_hex);
+                    }
                     if let Some(i) = info.as_ref() {
                         alpha_database::policy::record_proven(
                             &conn, &chat_id, &alpha_mls::leaf_binding::proven_owners(&i.members));

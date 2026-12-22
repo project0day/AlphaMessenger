@@ -29,7 +29,7 @@ object AppSettingsBackup {
     /** Plain preference files that hold user choices. */
     private val FILES = listOf(
         "ui_prefs", "chat_folders", "chat_looks", "chat_panels", "chat_patterns", "gif_library",
-        "media_quality", "privacy_media", "saved_tags", "screen_security", "view_once_secure",
+        "media_quality", "privacy_media", "saved_tags", "screen_security", "incognito_keyboard", "view_once_secure",
         "auto_download", "storage_auto_cleanup", "stories_audience", "emoji_recents_v2", "profile_status",
         "stickers", "anim_emoji", "alpha_network_privacy", "alpha_playback", "alpha_alerts",
         "alpha_chat_timer", "alpha_group_mod", "alpha_user_block", "alpha_browser", "pinned_hidden",

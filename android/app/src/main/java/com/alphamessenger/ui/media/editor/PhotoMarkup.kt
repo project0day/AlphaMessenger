@@ -4,6 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import androidx.compose.ui.graphics.asAndroidBitmap
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,8 +27,9 @@ data class PhotoMarkup(
     data class Stroke(val color: Int, val width: Float, val points: List<Float>)
 
     /**
-     * An emoji ([emoji]) or a sticker picture ([path]) at a centre ([x], [y]),
-     * [size] wide (a fraction of the frame's width), turned [rotation] degrees.
+     * An emoji ([emoji]), a sticker picture ([path]) or a caption ([text]) at a centre
+     * ([x], [y]), turned [rotation] degrees. [size] is the width for pictures and the
+     * letter height for text, both as a fraction of the frame's width.
      */
     data class Sticker(
         val emoji: String? = null,
@@ -33,7 +38,15 @@ data class PhotoMarkup(
         val y: Float = 0.5f,
         val size: Float = 0.3f,
         val rotation: Float = 0f,
-    )
+        val text: String? = null,
+        val color: Int = android.graphics.Color.WHITE,
+        val style: Int = TEXT_FILLED,
+        val font: Int = 0,
+        val align: Int = ALIGN_CENTER,
+        val underline: Boolean = false,
+    ) {
+        val isText: Boolean get() = text != null
+    }
 
     val isEmpty: Boolean get() = strokes.isEmpty() && stickers.isEmpty()
 
@@ -48,6 +61,9 @@ data class PhotoMarkup(
                 put(JSONObject().apply {
                     k.emoji?.let { put("e", it) }
                     k.path?.let { put("f", it) }
+                    k.text?.let {
+                        put("t", it).put("tc", k.color).put("ts", k.style).put("tf", k.font).put("ta", k.align).put("tu", k.underline)
+                    }
                     put("x", k.x.toDouble()).put("y", k.y.toDouble()).put("z", k.size.toDouble()).put("r", k.rotation.toDouble())
                 })
             }
@@ -55,6 +71,17 @@ data class PhotoMarkup(
     }.toString()
 
     companion object {
+        /** Text looks, in the order one button steps through them. */
+        const val TEXT_FILLED = 0
+        const val TEXT_SEMI = 1
+        const val TEXT_OUTLINE = 2
+        const val TEXT_PLAIN = 3
+        const val TEXT_STYLES = 4
+
+        const val ALIGN_LEFT = 0
+        const val ALIGN_CENTER = 1
+        const val ALIGN_RIGHT = 2
+
         fun fromJson(json: String?): PhotoMarkup {
             if (json.isNullOrBlank()) return PhotoMarkup()
             return runCatching {
@@ -74,6 +101,12 @@ data class PhotoMarkup(
                             path = ko.optString("f").takeIf { it.isNotBlank() },
                             x = ko.optDouble("x", 0.5).toFloat(), y = ko.optDouble("y", 0.5).toFloat(),
                             size = ko.optDouble("z", 0.3).toFloat(), rotation = ko.optDouble("r", 0.0).toFloat(),
+                            text = if (ko.has("t")) ko.optString("t") else null,
+                            color = ko.optInt("tc", android.graphics.Color.WHITE),
+                            style = ko.optInt("ts", TEXT_FILLED),
+                            font = ko.optInt("tf", 0),
+                            align = ko.optInt("ta", ALIGN_CENTER),
+                            underline = ko.optBoolean("tu", false),
                         )
                     },
                 )
@@ -111,6 +144,8 @@ object MarkupRenderer {
                 val bw = bmp.width * scale
                 val bh = bmp.height * scale
                 canvas.drawBitmap(bmp, null, android.graphics.RectF(-bw / 2f, -bh / 2f, bw / 2f, bh / 2f), bmpPaint)
+            } else if (k.text != null) {
+                drawText(canvas, k, w)
             } else if (k.emoji != null) {
                 text.textSize = side * 0.86f
                 val fm = text.fontMetrics
@@ -118,6 +153,84 @@ object MarkupRenderer {
             }
             canvas.restore()
         }
+    }
+
+    /** Fonts offered for captions; the index is what the markup stores. */
+    val FONTS: List<Pair<String, Int>> = listOf(
+        "sans-serif-medium" to Typeface.NORMAL,
+        "sans-serif-medium" to Typeface.ITALIC,
+        "serif" to Typeface.BOLD,
+        "sans-serif-condensed" to Typeface.BOLD,
+        "monospace" to Typeface.BOLD,
+    )
+
+    fun typeface(font: Int): Typeface =
+        FONTS.getOrElse(font) { FONTS[0] }.let { (family, style) -> Typeface.create(family, style) }
+
+    /** Perceived brightness, 0 (black) to 1 (white). */
+    fun brightness(color: Int): Float =
+        (0.2126f * android.graphics.Color.red(color) + 0.7152f * android.graphics.Color.green(color) +
+            0.0722f * android.graphics.Color.blue(color)) / 255f
+
+    /** Letters, plate and outline of a caption for its look and colour. */
+    fun textColors(k: PhotoMarkup.Sticker): Triple<Int, Int, Int> {
+        val light = brightness(k.color)
+        return when (k.style) {
+            PhotoMarkup.TEXT_FILLED -> Triple(if (light >= 0.72f) android.graphics.Color.BLACK else android.graphics.Color.WHITE, k.color, 0)
+            PhotoMarkup.TEXT_SEMI -> Triple(k.color, if (light >= 0.25f) 0x99000000.toInt() else 0x99FFFFFF.toInt(), 0)
+            PhotoMarkup.TEXT_OUTLINE -> Triple(k.color, 0, if (light >= 0.25f) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+            else -> Triple(k.color, 0, 0)
+        }
+    }
+
+    private fun textLayout(k: PhotoMarkup.Sticker, w: Float): StaticLayout {
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = (k.size * w).coerceAtLeast(1f)
+            typeface = typeface(k.font)
+            isUnderlineText = k.underline
+        }
+        val body = k.text.orEmpty().ifEmpty { " " }
+        val width = body.split('\n').maxOf { kotlin.math.ceil(Layout.getDesiredWidth(it, paint)).toInt() }.coerceAtLeast(1)
+        val align = when (k.align) {
+            PhotoMarkup.ALIGN_LEFT -> Layout.Alignment.ALIGN_NORMAL
+            PhotoMarkup.ALIGN_RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_CENTER
+        }
+        return StaticLayout.Builder.obtain(body, 0, body.length, paint, width).setAlignment(align).setIncludePad(false).build()
+    }
+
+    /** Half the width and half the height of a caption's plate, in pixels of a [w]-wide frame. */
+    fun textHalfExtents(k: PhotoMarkup.Sticker, w: Float): Pair<Float, Float> {
+        val l = textLayout(k, w)
+        val pad = k.size * w * 0.35f
+        return (l.width / 2f + pad) to (l.height / 2f + pad * 0.6f)
+    }
+
+    /** Half extents of any item, for hit tests and its selection frame. */
+    fun halfExtents(k: PhotoMarkup.Sticker, w: Float): Pair<Float, Float> =
+        if (k.isText) textHalfExtents(k, w) else (k.size * w / 2f).let { it to it }
+
+    private fun drawText(canvas: Canvas, k: PhotoMarkup.Sticker, w: Float) {
+        val l = textLayout(k, w)
+        val (fg, plate, outline) = textColors(k)
+        val (hw, hh) = textHalfExtents(k, w)
+        if (plate != 0) {
+            val r = k.size * w * 0.3f
+            canvas.drawRoundRect(-hw, -hh, hw, hh, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = plate })
+        }
+        canvas.save()
+        canvas.translate(-l.width / 2f, -l.height / 2f)
+        if (outline != 0) {
+            l.paint.style = Paint.Style.STROKE
+            l.paint.strokeJoin = Paint.Join.ROUND
+            l.paint.strokeWidth = k.size * w * 0.14f
+            l.paint.color = outline
+            l.draw(canvas)
+            l.paint.style = Paint.Style.FILL
+        }
+        l.paint.color = fg
+        l.draw(canvas)
+        canvas.restore()
     }
 
     /**

@@ -82,12 +82,6 @@ object PublicHttp {
         }
     }
 
-    /** Full check for callers on plain `URLConnection` (names resolved here). */
-    fun requirePublic(u: URL, proxy: Proxy) {
-        requirePublicName(u)
-        if (proxy.type() == Proxy.Type.DIRECT) PublicDns().lookup(u.host)
-    }
-
     /** Resolves a name and refuses it when any of its addresses is not public. */
     internal class PublicDns(private val resolve: (String) -> List<InetAddress> = Dns.SYSTEM::lookup) : Dns {
         override fun lookup(hostname: String): List<InetAddress> {

@@ -169,7 +169,9 @@ class VideoPlayerActivity : ComponentActivity() {
                 // Only the video plays here: the page's links go to the browser.
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (request.isForMainFrame && !request.url.path.orEmpty().startsWith(source.playerPath)) {
-                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
+                        if (request.url.scheme == "https" || request.url.scheme == "http") {
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
+                        }
                         return true
                     }
                     return false

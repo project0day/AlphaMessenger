@@ -23,7 +23,7 @@ use openmls::prelude::*;
 use crate::credential::DEFAULT_CIPHERSUITE;
 use crate::error::MlsError;
 use crate::leaf_binding::{self, LeafVerdict};
-use crate::message::{GroupMember, ReceivedMessage, SenderId};
+use crate::message::{CommitPolicy, CommitView, GroupMember, LeafRef, ReceivedMessage, SenderId};
 use crate::padding::MessagePadder;
 
 fn verdict_of(leaf: &LeafNode) -> LeafVerdict {
@@ -59,6 +59,10 @@ impl StagedJoin {
 
     pub fn epoch(&self) -> u64 {
         self.staged.group_context().epoch().as_u64()
+    }
+
+    pub fn ciphersuite(&self) -> Ciphersuite {
+        self.staged.group_context().ciphersuite()
     }
 
     pub fn members(&self) -> Vec<GroupMember> {
@@ -503,6 +507,16 @@ impl AlphaGroup {
         provider: &impl OpenMlsProvider,
         ciphertext: &[u8],
     ) -> Result<ReceivedMessage, MlsError> {
+        self.receive_message_with(provider, ciphertext, None)
+    }
+
+    /// [`Self::receive_message`], with a commit merged only if `policy` allows it.
+    pub fn receive_message_with(
+        &mut self,
+        provider: &impl OpenMlsProvider,
+        ciphertext: &[u8],
+        policy: Option<&CommitPolicy>,
+    ) -> Result<ReceivedMessage, MlsError> {
         let (msg_in, _rest) = MlsMessageIn::tls_deserialize_bytes(ciphertext)
             .map_err(|e| MlsError::TlsCodec(format!("Message deserialization: {e:?}")))?;
 
@@ -538,16 +552,15 @@ impl AlphaGroup {
             ProcessedMessageContent::StagedCommitMessage(staged_commit) => {
                 // Not merged when it brings a forged leaf or takes a proven
                 // owner's slot from them: we stay in the old epoch.
-                self.vet_commit(sender_ref_owned, &staged_commit)?;
+                self.vet_commit(sender_ref_owned, &staged_commit, policy)?;
                 self.group
                     .merge_staged_commit(provider, *staged_commit)
                     .map_err(|e| MlsError::ReceiveMessage(format!("Merge commit: {e:?}")))?;
                 Ok(ReceivedMessage::Commit)
             }
             ProcessedMessageContent::ProposalMessage(_proposal) => {
-                // Store the proposal for later committing
-                // Note: The proposal has already been stored by process_message internally
-                // in the proposal store. We just return that we received it.
+                // Deliberately not stored (no store_pending_proposal): our commits
+                // must never carry another member's proposal.
                 Ok(ReceivedMessage::Proposal)
             }
             ProcessedMessageContent::ExternalJoinProposalMessage(_proposal) => {
@@ -558,7 +571,11 @@ impl AlphaGroup {
 
     /// Every leaf a commit brings in or changes must hold its credential; a
     /// leaf that replaces another keeps the owner the old one proved.
-    fn vet_commit(&self, committer: Sender, staged: &StagedCommit) -> Result<(), MlsError> {
+    fn vet_commit(&self, committer: Sender, staged: &StagedCommit, policy: Option<&CommitPolicy>) -> Result<(), MlsError> {
+        if let Some(policy) = policy {
+            policy(self.group.group_id().as_slice(), &self.commit_view(&committer, staged))
+                .map_err(MlsError::CommitRefused)?;
+        }
         for add in staged.add_proposals() {
             if verdict_of(add.add_proposal().key_package().leaf_node()) == LeafVerdict::Forged {
                 return Err(MlsError::ForgedLeaf("added by a commit".to_string()));
@@ -579,6 +596,34 @@ impl AlphaGroup {
             }
         }
         Ok(())
+    }
+
+    fn commit_view(&self, committer: &Sender, staged: &StagedCommit) -> CommitView {
+        let leaf_at = |index: LeafNodeIndex| self.group.members().find(|m| m.index == index).map(|m| LeafRef {
+            credential: m.credential.serialized_content().to_vec(),
+            signature_key: m.signature_key.clone(),
+        });
+        let mut removed = Vec::new();
+        let mut other_proposals = false;
+        for p in staged.queued_proposals() {
+            match p.proposal() {
+                Proposal::Add(_) | Proposal::Update(_) => {}
+                Proposal::Remove(r) => removed.extend(leaf_at(r.removed())),
+                Proposal::SelfRemove => {
+                    if let Sender::Member(i) = p.sender() { removed.extend(leaf_at(*i)); }
+                }
+                _ => other_proposals = true,
+            }
+        }
+        CommitView {
+            committer: match committer { Sender::Member(i) => leaf_at(*i), _ => None },
+            added: staged.add_proposals().map(|a| {
+                let leaf = a.add_proposal().key_package().leaf_node();
+                LeafRef { credential: leaf.credential().serialized_content().to_vec(), signature_key: leaf.signature_key().as_slice().to_vec() }
+            }).collect(),
+            removed,
+            other_proposals,
+        }
     }
 
     fn vet_replacement(&self, index: LeafNodeIndex, leaf: &LeafNode) -> Result<(), MlsError> {

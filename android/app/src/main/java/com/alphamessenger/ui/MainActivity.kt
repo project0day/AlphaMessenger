@@ -190,6 +190,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         @Suppress("DEPRECATION") window.navigationBarColor = android.graphics.Color.TRANSPARENT
         com.alphamessenger.ui.components.ScreenSecurity.load(this)
+        com.alphamessenger.util.IncognitoKeyboard.load(this)
         com.alphamessenger.ui.components.ScreenSecurity.apply(this)
 
         // The relay sync foreground service is NOT started here.

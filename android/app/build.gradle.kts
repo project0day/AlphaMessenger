@@ -55,6 +55,11 @@ android {
             // cannot replace the installed app, and the debug key guards nothing.
             if (keystorePropsFile.exists()) signingConfig = signingConfigs.getByName("release")
         }
+        // The release build, profileable over adb (simpleperf); never shipped.
+        create("perf") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+        }
     }
 
     compileOptions {

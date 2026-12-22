@@ -1,9 +1,9 @@
 package com.alphamessenger.ui.components
 
 import android.content.Context
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,11 +15,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -51,31 +52,30 @@ object TorButtonPref {
     }
 }
 
-/** An onion: bulb with inner layers and a sprout. */
+/** Tor's onion: two layers around a core, with a sprout. One mark for every Tor place. */
+val OnionVector: ImageVector by lazy {
+    fun stroke(b: ImageVector.Builder, width: Float, d: String) = b.addPath(
+        pathData = addPathNodes(d),
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = width,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+    )
+    ImageVector.Builder("Onion", 24.dp, 24.dp, 24f, 24f).apply {
+        stroke(this, 1.7f, "M12 6.4C10.3 8.3 5.2 10.2 5.2 15c0 3.6 3 6.2 6.8 6.2s6.8-2.6 6.8-6.2c0-4.8-5.1-6.7-6.8-8.6z")
+        stroke(this, 1.5f, "M12 9.4c-1.1 1.4-3.7 2.8-3.7 5.8 0 2.2 1.6 3.6 3.7 3.6s3.7-1.4 3.7-3.6c0-3-2.6-4.4-3.7-5.8z")
+        stroke(this, 1.7f, "M12 6.4V4.4")
+        stroke(this, 1.5f, "M12 4.4c0.5-1.3 1.6-2 3.1-2-0.3 1.4-1.6 2.1-3.1 2z")
+        addPath(
+            pathData = addPathNodes("M12 12.4c-0.7 0.9-1.5 1.7-1.5 2.9 0 0.9 0.7 1.5 1.5 1.5s1.5-0.6 1.5-1.5c0-1.2-0.8-2-1.5-2.9z"),
+            fill = SolidColor(Color.Black),
+        )
+    }.build()
+}
+
 @Composable
 fun OnionIcon(color: Color, size: Dp = 24.dp, modifier: Modifier = Modifier) {
-    Canvas(modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val stroke = w * 0.085f
-        fun bulb(inset: Float): Path = Path().apply {
-            val top = h * 0.22f + inset * 0.55f
-            val bottom = h * 0.94f - inset * 0.25f
-            val half = w * 0.40f - inset
-            val cx = w / 2f
-            moveTo(cx, top)
-            cubicTo(cx + half * 0.25f, top + h * 0.12f, cx + half, h * 0.45f, cx + half, h * 0.64f)
-            cubicTo(cx + half, bottom - h * 0.02f, cx + half * 0.45f, bottom, cx, bottom)
-            cubicTo(cx - half * 0.45f, bottom, cx - half, bottom - h * 0.02f, cx - half, h * 0.64f)
-            cubicTo(cx - half, h * 0.45f, cx - half * 0.25f, top + h * 0.12f, cx, top)
-            close()
-        }
-        drawPath(bulb(0f), color, style = Stroke(stroke))
-        drawPath(bulb(w * 0.13f), color, style = Stroke(stroke * 0.8f))
-        drawPath(bulb(w * 0.25f), color, style = Stroke(stroke * 0.7f))
-        drawLine(color, Offset(w / 2f, h * 0.22f), Offset(w / 2f, h * 0.06f), stroke, StrokeCap.Round)
-        drawLine(color, Offset(w / 2f, h * 0.12f), Offset(w * 0.66f, h * 0.04f), stroke * 0.8f, StrokeCap.Round)
-    }
+    Icon(OnionVector, contentDescription = null, tint = color, modifier = modifier.size(size))
 }
 
 /** Private mode as the current process runs it: on, connecting, off. */

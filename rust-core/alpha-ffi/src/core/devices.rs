@@ -825,13 +825,24 @@ impl AlphaMessengerCore {
         let (tagged, listed) = rt.block_on(async {
             tokio::join!(bridge.fetch_device_key_packages(pk), bridge.fetch_device_list(pk))
         });
-        let suite = want.unwrap_or_else(|| best_suite(tagged.iter().map(|(_, kp)| kp.as_slice())));
+        let hex = pk.to_hex();
+        let offered = best_suite(tagged.iter().map(|(_, kp)| kp.as_slice()));
+        {
+            let conn = self.db.connection();
+            if offered == alpha_mls::HYBRID_CIPHERSUITE {
+                alpha_database::policy::mark_post_quantum_peer(&conn, &hex);
+            } else if want.is_none() && alpha_database::policy::is_post_quantum_peer(&conn, &hex) {
+                return Err(MessengerError::NetworkError {
+                    description: "this contact's post-quantum keys are not reachable now; try again later".to_string(),
+                });
+            }
+        }
+        let suite = want.unwrap_or(offered);
         let tagged: Vec<(Option<String>, Vec<u8>)> = tagged.into_iter()
             .filter(|(_, kp)| alpha_mls::key_package_suite(kp) == Some(suite)).collect();
         // Frozen: a person is one phone. A list left from an old link would add
         // a leaf for a phone that no longer holds its key.
         let listed = listed.map(|(ids, _)| ids).filter(|ids| LINKING_ENABLED && ids.len() > 1);
-        let hex = pk.to_hex();
         let Some(ids) = listed else {
             return Ok(vec![self.pick_distinct_kp(&hex, tagged.into_iter().map(|(_, kp)| kp).collect())?]);
         };

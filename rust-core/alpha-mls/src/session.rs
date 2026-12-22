@@ -56,6 +56,7 @@ pub struct MlsSessionManager<P: OpenMlsProvider> {
     personas: HashMap<Vec<u8>, Persona>,
     epoch_tracker: EpochTracker,
     epoch_listener: Option<EpochListener>,
+    commit_policy: Option<crate::message::CommitPolicy>,
 }
 
 /// A per-group MLS identity: signer + credential that exist for one group only.
@@ -117,7 +118,13 @@ impl<P: OpenMlsProvider> MlsSessionManager<P> {
             personas: HashMap::new(),
             epoch_tracker: EpochTracker::new(),
             epoch_listener: None,
+            commit_policy: None,
         }
+    }
+
+    /// Every received commit, on every path, is merged only if `policy` allows it.
+    pub fn set_commit_policy(&mut self, policy: crate::message::CommitPolicy) {
+        self.commit_policy = Some(policy);
     }
 
     /// Install the epoch listener and report every group already loaded.
@@ -383,7 +390,7 @@ impl<P: OpenMlsProvider> MlsSessionManager<P> {
             .ok_or(MlsError::GroupNotFound)?;
 
         let old_epoch = group.epoch();
-        let result = group.receive_message(&self.provider, ciphertext)?;
+        let result = group.receive_message_with(&self.provider, ciphertext, self.commit_policy.as_ref())?;
 
         // If we got a Commit, the epoch may have advanced
         if matches!(result, ReceivedMessage::Commit) {
