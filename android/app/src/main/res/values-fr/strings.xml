@@ -1101,6 +1101,8 @@ Nostr sert de transport.</string>
     <string name="attach_folders">Dossiers</string>
     <string name="attach_geo">Position</string>
     <string name="attach_drawing">Dessin</string>
+    <string name="sketch_discard_title">Abandonner le dessin ?</string>
+    <string name="sketch_discard_text">Tout ce que vous avez dessiné sera perdu.</string>
     <string name="attach_secret">Secret</string>
     <string name="attach_permission_media">Autoriser l\'accès aux photos et vidéos</string>
     <string name="perm_allow">Autoriser</string>

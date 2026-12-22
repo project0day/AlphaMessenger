@@ -128,11 +128,15 @@ fun PhotoEditorScreen(
         }
     }
 
+    // A drawing is the whole point of a sketch: leaving it asks first.
+    var confirmDiscard by remember { mutableStateOf(false) }
+    val leave = { if (sketch && !state.markup.isEmpty) confirmDiscard = true else onCancel() }
+
     BackHandler {
         when {
             editingText != null -> editingText = null
-            drawing -> drawing = false
-            else -> onCancel()
+            drawing && !sketch -> drawing = false
+            else -> leave()
         }
     }
 
@@ -152,7 +156,7 @@ fun PhotoEditorScreen(
             EditorTopBar(
                 title = if (drawing) stringResource(R.string.editor_draw_title) else null,
                 accent = colors.accent,
-                onBack = { if (drawing) drawing = false else onCancel() },
+                onBack = { if (drawing && !sketch) drawing = false else leave() },
                 onDone = { if (drawing && !sketch) drawing = false else onApply(state, source) },
             )
 
@@ -257,6 +261,25 @@ fun PhotoEditorScreen(
                 },
             )
         }
+    }
+
+    if (confirmDiscard) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text(stringResource(R.string.sketch_discard_title), color = colors.textPrimary) },
+            text = { Text(stringResource(R.string.sketch_discard_text), color = colors.textSecondary) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmDiscard = false; onCancel() }) {
+                    Text(stringResource(R.string.stories_discard_yes), color = Color(0xFFEB5757))
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmDiscard = false }) {
+                    Text(stringResource(R.string.stories_discard_no), color = colors.accent)
+                }
+            },
+            containerColor = colors.bgSecondary,
+        )
     }
 
     if (pickSticker) {

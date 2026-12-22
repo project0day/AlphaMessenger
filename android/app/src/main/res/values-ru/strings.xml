@@ -1111,6 +1111,8 @@ Nostr используется как транспорт.</string>
     <string name="attach_folders">Папки</string>
     <string name="attach_geo">Гео</string>
     <string name="attach_drawing">Рисунок</string>
+    <string name="sketch_discard_title">Удалить рисунок?</string>
+    <string name="sketch_discard_text">Всё нарисованное будет потеряно.</string>
     <string name="attach_secret">Секрет</string>
     <string name="attach_permission_media">Разрешите доступ к фото и видео</string>
     <string name="perm_allow">Разрешить</string>

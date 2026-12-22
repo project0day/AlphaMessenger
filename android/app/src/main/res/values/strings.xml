@@ -1093,6 +1093,8 @@ Nostr is used as transport.</string>
     <string name="attach_folders">Folders</string>
     <string name="attach_geo">Location</string>
     <string name="attach_drawing">Drawing</string>
+    <string name="sketch_discard_title">Discard the drawing?</string>
+    <string name="sketch_discard_text">Everything you drew will be lost.</string>
     <string name="attach_secret">Secret</string>
     <string name="attach_permission_media">Allow access to photos and videos</string>
     <string name="perm_allow">Allow</string>

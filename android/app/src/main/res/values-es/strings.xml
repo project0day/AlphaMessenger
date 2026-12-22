@@ -1094,6 +1094,8 @@ Nostr se usa como transporte.</string>
     <string name="attach_folders">Carpetas</string>
     <string name="attach_geo">Ubicación</string>
     <string name="attach_drawing">Dibujo</string>
+    <string name="sketch_discard_title">¿Descartar el dibujo?</string>
+    <string name="sketch_discard_text">Se perderá todo lo que has dibujado.</string>
     <string name="attach_secret">Secreto</string>
     <string name="attach_permission_media">Permite el acceso a fotos y vídeos</string>
     <string name="perm_allow">Permitir</string>
