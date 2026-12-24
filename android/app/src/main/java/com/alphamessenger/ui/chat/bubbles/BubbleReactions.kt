@@ -88,13 +88,15 @@ fun BubbleReactionsRow(
     colors: AlphaColorScheme,
     modifier: Modifier = Modifier,
     surface: ReactionSurface = ReactionSurface.Bubble,
+    /** Drawn by the bubble itself; the host's own row must not claim that, or its next frame hides it. */
+    inBubble: Boolean = true,
 ) {
     // What was there when the message came into view stands still; a reaction that
     // comes while it is on screen plays. Read before anything can return early.
     val state = LocalBubbleReactions.current ?: return
     val seen = state.seenAtStart
     if (state.reactions.isEmpty()) return
-    state.rendered = true
+    if (inBubble) state.rendered = true
     val info = LocalReactionRowInfo.current
     androidx.compose.ui.layout.Layout(
         modifier = modifier,

@@ -61,10 +61,19 @@ class AssistantEngine @Inject constructor(
     )
 
     /**
+     * Something a tool is making or has made in this run: drawn in its place from the first
+     * moment, [path] once it is ready, until the chat shows its row [storedId].
+     */
+    data class Made(
+        val uid: String, val kind: GenKind, val aspect: Float,
+        val path: String = "", val storedId: String = "",
+    )
+
+    /**
      * An answer on its way. [done]: written, kept only until the chat shows its rows
      * (two quick updates — "written", "gone" — would otherwise reach the screen as one).
      */
-    data class Live(val startedAt: Long, val parts: List<Part>, val generating: GenKind?, val done: Boolean = false) {
+    data class Live(val startedAt: Long, val parts: List<Part>, val made: List<Made> = emptyList(), val done: Boolean = false) {
         val phase: Phase get() = parts.lastOrNull { it.phase != Phase.CONNECTING }?.phase ?: Phase.CONNECTING
     }
 
@@ -81,6 +90,8 @@ class AssistantEngine @Inject constructor(
     private val noForceUntil = ConcurrentHashMap<String, Long>()
     /** Services that refused an answer length, until when: asked without one. */
     private val noCapUntil = ConcurrentHashMap<String, Long>()
+    // The longest answer a service said it takes, when lower than asked.
+    private val capOf = ConcurrentHashMap<String, Int>()
     /** Services that refused to count tokens in a stream, until when: asked without it. */
     private val noUsageUntil = ConcurrentHashMap<String, Long>()
 
@@ -129,13 +140,22 @@ class AssistantEngine @Inject constructor(
     /** Chats whose running answer gave way to a newer question: what it wrote is not kept. */
     private val superseded = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
-    /** Ask again (an error's "Retry"): the error row goes, the question stays. */
+    /**
+     * An error's button: the error row goes, then the answer it cut short is finished
+     * from where it stopped, or (nothing to finish) the question is asked again.
+     */
     fun retry(chatId: String, errorMessageId: String?) {
         scope.launch {
+            val before = history(chatId)
+            val at = before.indexOfFirst { it.id == errorMessageId }
+            val error = before.getOrNull(at)?.content?.let(AssistantMarks::errorOf)
+            val unfinished = before.getOrNull(at - 1)?.takeIf {
+                error?.resume == true && it.senderId == ASSISTANT && AssistantMarks.answerOf(it.content.orEmpty()).isNotBlank()
+            }
             errorMessageId?.let { runCatching { repository.deleteMessageLocal(it) } }
             _stored.tryEmit(chatId)
             val msgs = history(chatId)
-            if (msgs.any { it.senderId != ASSISTANT }) start(chatId, msgs)
+            if (msgs.any { it.senderId != ASSISTANT }) start(chatId, msgs, unfinished)
         }
     }
 
@@ -207,10 +227,10 @@ class AssistantEngine @Inject constructor(
         }
     }
 
-    private fun start(chatId: String, msgs: List<MessageInfo>) {
+    private fun start(chatId: String, msgs: List<MessageInfo>, unfinished: MessageInfo? = null) {
         msgs.lastOrNull { it.senderId != ASSISTANT }?.let { answered[chatId] = it.id }
         jobs[chatId]?.cancel()
-        jobs[chatId] = scope.launch { run(chatId, msgs) }
+        jobs[chatId] = scope.launch { run(chatId, msgs, unfinished) }
     }
 
     /** What the chat shows of an answer on its way; written by the parts, read by the screen. */
@@ -227,6 +247,35 @@ class AssistantEngine @Inject constructor(
 
         fun post(row: suspend () -> Unit) = synchronized(this) { later += row }
 
+        private val made = ArrayList<Made>()
+
+        /** A tool starts making [kind]; null: whatever it did not finish is dropped. */
+        fun generating(kind: GenKind?, aspect: Float) {
+            synchronized(this) {
+                if (kind != null) made += Made(java.util.UUID.randomUUID().toString(), kind, aspect)
+                else made.removeAll { it.path.isEmpty() }
+            }
+            push(force = true)
+        }
+
+        /** What is being made is ready at [path]; its uid, for [madeStored]. */
+        fun ready(path: String): String {
+            val uid = synchronized(this) {
+                val i = made.indexOfLast { it.path.isEmpty() }
+                val m = if (i >= 0) made[i].copy(path = path) else Made(java.util.UUID.randomUUID().toString(), GenKind.IMAGE, 1f, path)
+                if (i >= 0) made[i] = m else made += m
+                m.uid
+            }
+            push(force = true)
+            return uid
+        }
+
+        /** Its row was written: it stays on screen until the chat shows that row. */
+        fun madeStored(uid: String, storedId: String) {
+            synchronized(this) { made.replaceAll { if (it.uid == uid) it.copy(storedId = storedId) else it } }
+            push(force = true)
+        }
+
         /** Every write of this run: one at a time, and refused once the run was stopped. */
         suspend fun <T> write(block: suspend () -> T): T = writing.withLock {
             if (!current) throw CancellationException("stopped")
@@ -242,8 +291,6 @@ class AssistantEngine @Inject constructor(
             for (r in rows) runCatching { if (stopped) writing.withLock { r() } else write { r() } }
             return rows.isNotEmpty()
         }
-        @Volatile var generating: GenKind? = null
-            set(v) { field = v; push(force = true) }
         private var pushed = 0L
 
         fun open(agent: String): Int = synchronized(this) {
@@ -277,8 +324,9 @@ class AssistantEngine @Inject constructor(
 
         /** What is left on screen once the run is over: the parts that have their rows. */
         fun ended(): Live? = synchronized(this) {
-            parts.filter { it.agent != DONE && it.storedId.isNotEmpty() }.takeIf { it.isNotEmpty() }
-                ?.let { Live(started, it, null, done = true) }
+            val p = parts.filter { it.agent != DONE && it.storedId.isNotEmpty() }
+            val m = made.filter { it.storedId.isNotEmpty() }
+            if (p.isEmpty() && m.isEmpty()) null else Live(started, p, m, done = true)
         }
 
         fun close(slot: Int) {
@@ -289,19 +337,19 @@ class AssistantEngine @Inject constructor(
         private fun push(force: Boolean) {
             if (!current) return
             val now = System.currentTimeMillis()
-            val snap = synchronized(this) {
+            val (snap, things) = synchronized(this) {
                 if (!force && now - pushed < PUSH_MS) return
                 pushed = now
-                parts.filter { it.agent != DONE }
+                parts.filter { it.agent != DONE } to made.toList()
             }
-            _live.value = _live.value + (chatId to Live(started, snap, generating))
+            _live.value = _live.value + (chatId to Live(started, snap, things))
         }
     }
 
     /** What one voice produced. */
     private class Said(val thinking: String, val answer: String, val seconds: Int, val made: Boolean, val usage: TokenUsage? = null)
 
-    private suspend fun run(chatId: String, msgs: List<MessageInfo>) {
+    private suspend fun run(chatId: String, msgs: List<MessageInfo>, unfinished: MessageInfo? = null) {
         val profile = AssistantStore.profileOfChat(chatId)
         val me = kotlinx.coroutines.currentCoroutineContext()[Job]
         val board = Board(chatId, msgs)
@@ -311,14 +359,23 @@ class AssistantEngine @Inject constructor(
         val partial = java.util.Collections.synchronizedList(ArrayList<Pair<String, Said>>())
         // A newer question took over: nothing of this answer is kept.
         var dropped = false
+        // The text of a cut answer being finished: its row is gone while the rest is written.
+        val seed = unfinished?.content?.let(AssistantMarks::answerOf)?.takeIf { it.isNotBlank() }
+        val keptText = { partial.lastOrNull()?.second?.takeIf { it.answer.isNotBlank() } ?: seed?.let { Said("", it, 0, false) } }
         try {
             if (profile == null) throw AssistantFailure(AssistantError(AssistantError.Kind.NOT_SET_UP))
             if (profile.isCouncil) council(chatId, profile, msgs, board, partial)
-            else single(chatId, profile, msgs, board, partial)
+            else single(chatId, profile, msgs, board, partial, unfinished)
             AssistantStore.log(profile.name, JournalEntry.Kind.ACT, "reply", "${if (profile.isCouncil) "council" else profile.model} · ${(System.currentTimeMillis() - started) / 1000} s")
         } catch (e: AssistantFailure) {
             withContext(NonCancellable) {
-                runCatching { board.insert(AssistantMarks.error(e.error), board.openRowId()) }.getOrNull()?.let { board.endWith(it) }
+                // What arrived before the failure is the user's; a transient failure can finish it later.
+                val kept = keptText().takeIf { profile != null && !profile.isCouncil }
+                val keptId = kept?.let { k ->
+                    runCatching { board.insert(AssistantMarks.reply(k.answer.trim(), k.thinking.trim(), 0), board.openRowId()) }.getOrNull()
+                }
+                val error = e.error.copy(resume = keptId != null && e.error.kind in RESUMABLE)
+                runCatching { board.insert(AssistantMarks.error(error)) }.getOrNull()?.let { board.endWith(keptId ?: it) }
                 wrote(chatId)
                 AssistantStore.log(profile?.name.orEmpty(), JournalEntry.Kind.ERR, e.error.kind.name, listOfNotNull(
                     e.error.code.takeIf { it > 0 }?.toString(), e.error.detail.takeIf { it.isNotBlank() }?.take(80),
@@ -326,6 +383,11 @@ class AssistantEngine @Inject constructor(
             }
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
+                // Stopped while finishing a cut answer: what it has by now stays, never less than before.
+                if (seed != null) keptText()?.let { k ->
+                    runCatching { writing.withLock { repository.insertAssistantMessage(chatId, AssistantMarks.reply(k.answer.trim(), k.thinking.trim(), 0)) } }
+                    wrote(chatId)
+                }
                 if (superseded.remove(chatId)) { dropped = true; return@withContext }
                 // Stop logs itself; this is a cancel from elsewhere (the chat closed, a restart).
                 if (board.current) AssistantStore.log(profile?.name.orEmpty(), JournalEntry.Kind.ACT, "stopped", "")
@@ -360,14 +422,28 @@ class AssistantEngine @Inject constructor(
     }
 
     /** One assistant: its answer, with tools if it has any. */
-    private suspend fun single(chatId: String, p: AssistantProfile, msgs: List<MessageInfo>, board: Board, partial: MutableList<Pair<String, Said>>) {
+    private suspend fun single(
+        chatId: String, p: AssistantProfile, msgs: List<MessageInfo>, board: Board, partial: MutableList<Pair<String, Said>>,
+        unfinished: MessageInfo? = null,
+    ) {
         if (p.endpoint.isBlank() || p.model.isBlank()) throw AssistantFailure(AssistantError(AssistantError.Kind.NOT_SET_UP))
         val key = AssistantStore.apiKey(p.id)
+        // Finishing a cut answer: its row gives way to the live one, which starts with its text.
+        val seed = unfinished?.content?.let(AssistantMarks::answerOf).orEmpty()
+        if (unfinished != null && seed.isNotBlank()) {
+            board.write { repository.deleteMessageLocal(unfinished.id) }
+            _stored.tryEmit(chatId)
+        }
         val slot = board.open("")
-        val (sent, summary) = compact(chatId, p, p, key, msgs) {
+        val (sent, summary) = compact(chatId, p, p, key, msgs.filter { it.id != unfinished?.id }) {
             board.update(slot, force = true) { it.copy(phase = Phase.THINKING, thinking = ctx.getString(com.alphamessenger.R.string.assistant_compacting)) }
         }
-        val said = speak(chatId, p, key, buildTurns(p, key, sent, summary = summary), board, slot, tools = true, partial = partial, label = "")
+        val turns = buildTurns(p, key, sent, summary = summary).toMutableList()
+        if (seed.isNotBlank()) {
+            turns += ChatTurn("assistant", seed)
+            turns += ChatTurn("user", CONTINUE)
+        }
+        val said = speak(chatId, p, key, turns, board, slot, tools = seed.isBlank(), partial = partial, label = "", seed = seed)
         store(chatId, said, "", board, slot)
     }
 
@@ -552,10 +628,15 @@ class AssistantEngine @Inject constructor(
     private suspend fun speak(
         chatId: String, p: AssistantProfile, key: String, start: List<ChatTurn>,
         board: Board, slot: Int, tools: Boolean, partial: MutableList<Pair<String, Said>>, label: String,
+        /** The text of an earlier answer this one finishes. */
+        seed: String = "",
     ): Said {
         val turns = ArrayList(start)
         val thinking = StringBuilder()
-        val answer = StringBuilder()
+        val answer = StringBuilder(seed)
+        // Where the text of the current request begins: a continuation shows the model only its own part.
+        var segment = seed.length
+        var continues = 0
         var thinkFrom = 0L
         var thinkTo = 0L
         var made = false
@@ -569,7 +650,8 @@ class AssistantEngine @Inject constructor(
         // The second forced step (the look itself) only follows a forced first one.
         var then = intent.then?.takeIf { f -> force != null && specs?.let { hasTool(it, f) } == true }
         var thenDone = false
-        var cap = ANSWER_TOKENS.takeIf { (noCapUntil[p.id] ?: 0L) < System.currentTimeMillis() }
+        var cap = (capOf[p.id] ?: ANSWER_TOKENS).takeIf { (noCapUntil[p.id] ?: 0L) < System.currentTimeMillis() }
+        var cut = false
         // What the answer costs, over all its tool rounds; asked for unless the service refused it.
         var count = (noUsageUntil[p.id] ?: 0L) < System.currentTimeMillis()
         var usage = TokenUsage()
@@ -591,7 +673,9 @@ class AssistantEngine @Inject constructor(
                 thinking.append(if (thinking.isEmpty() || thinking.endsWith("\n")) "" else "\n").append(line).append('\n')
                 show(force = true)
             },
-            generating = { board.generating = it },
+            generating = { kind, aspect -> board.generating(kind, aspect) },
+            ready = { board.ready(it) },
+            madeStored = { uid, id -> board.madeStored(uid, id) },
             stored = { made = true },
             post = { board.post(it) },
             memoryOwner = memoryOwner,
@@ -620,7 +704,7 @@ class AssistantEngine @Inject constructor(
                     try {
                         AssistantClient.chat(p, key, turns, specs, force = forced, maxTokens = cap,
                             onToolStart = { name -> run.step(toolLabel(name)) },
-                            countUsage = count, onUsage = { usage += it }) { th, an ->
+                            countUsage = count, onUsage = { usage += it }, onCut = { cut = true }) { th, an ->
                             heardAt = System.currentTimeMillis()
                             if (stalled) stalled = false
                             if (th.isNotEmpty()) {
@@ -642,7 +726,7 @@ class AssistantEngine @Inject constructor(
                 }
             } catch (e: AssistantFailure) {
                 // The service will not count tokens in a stream: asked again without it, for a while.
-                if (count && round == 0 && answer.isEmpty() && e.error.kind == AssistantError.Kind.BAD_REQUEST &&
+                if (count && round == 0 && answer.length == segment && e.error.kind == AssistantError.Kind.BAD_REQUEST &&
                     USAGE_PARAM.containsMatchIn(e.error.detail)
                 ) {
                     noUsageUntil[p.id] = System.currentTimeMillis() + NO_TOOLS_MS
@@ -650,13 +734,15 @@ class AssistantEngine @Inject constructor(
                     AssistantStore.log(p.name, JournalEntry.Kind.ERR, "no_usage", e.error.detail.take(80))
                     continue
                 }
-                // The service takes no answer length (or not this one): asked again without it, for a while.
-                if (cap != null && round == 0 && answer.isEmpty() && e.error.kind == AssistantError.Kind.BAD_REQUEST &&
+                // The service takes a shorter answer length: asked again with the one it names, kept for it;
+                // one that takes no length at all is asked without it, for a while.
+                if (cap != null && round == 0 && answer.length == segment && e.error.kind == AssistantError.Kind.BAD_REQUEST &&
                     MAX_TOKENS_PARAM.containsMatchIn(e.error.detail)
                 ) {
-                    noCapUntil[p.id] = System.currentTimeMillis() + NO_TOOLS_MS
-                    cap = null
-                    AssistantStore.log(p.name, JournalEntry.Kind.ERR, "no_max_tokens", e.error.detail.take(80))
+                    val allowed = allowedTokens(e.error.detail, cap)
+                    if (allowed != null) capOf[p.id] = allowed else noCapUntil[p.id] = System.currentTimeMillis() + NO_TOOLS_MS
+                    cap = allowed
+                    AssistantStore.log(p.name, JournalEntry.Kind.ERR, "max_tokens", (allowed?.toString() ?: "none") + " " + e.error.detail.take(80))
                     continue
                 }
                 // The service will not be told which tool to call: asked again without it, and not told for a while.
@@ -677,6 +763,9 @@ class AssistantEngine @Inject constructor(
                 }
                 if (answer.isNotBlank()) partial += label to Said(thinking.toString(), answer.toString(), 0, made)
                 throw e
+            } catch (e: CancellationException) {
+                if (answer.isNotBlank()) partial += label to Said(thinking.toString(), answer.toString(), 0, made)
+                throw e
             }
             // Asked for a theme or a background, answered in words only: reminded once to use the tool.
             if (calls.isEmpty() && round == 0 && !nudged && specs != null && AssistantPerm.THEMES in p.perms && intent.look) {
@@ -684,6 +773,19 @@ class AssistantEngine @Inject constructor(
                 turns += ChatTurn("assistant", answer.substring(before))
                 turns += ChatTurn("user", "(app) No theme was made: call propose_theme now (or propose_pattern for a background alone). Do not write the theme in text.")
                 if (answer.isNotEmpty() && !answer.endsWith("\n")) answer.append("\n\n")
+                continue
+            }
+            // Stopped at the length limit: asked for the rest, which is written on in the same answer.
+            if (calls.isEmpty() && cut && continues < MAX_CONTINUES && answer.length > segment) {
+                continues++
+                cut = false
+                turns += ChatTurn("assistant", answer.substring(segment))
+                turns += ChatTurn("user", CONTINUE)
+                segment = answer.length
+                specs = null
+                force = null
+                then = null
+                AssistantStore.log(p.name, JournalEntry.Kind.ACT, "continue", continues.toString())
                 continue
             }
             if (calls.isEmpty() || ++round > MAX_TOOL_ROUNDS) break
@@ -711,6 +813,8 @@ class AssistantEngine @Inject constructor(
             }
             if (answer.isNotEmpty() && !answer.endsWith("\n")) answer.append("\n\n")
         }
+        // Said plainly, so a long answer that stopped short is not taken for a whole one.
+        if (cut && answer.isNotBlank()) answer.append("\n\n⚠ ").append(ctx.getString(com.alphamessenger.R.string.assistant_cut_length))
         show(force = true)
         val secs = if (thinkFrom == 0L) 0 else (((if (thinkTo > 0) thinkTo else System.currentTimeMillis()) - thinkFrom) / 1000).toInt().coerceAtLeast(1)
         return Said(thinking.toString(), answer.toString(), secs, made, usage.takeIf { !it.isEmpty })
@@ -1031,8 +1135,28 @@ class AssistantEngine @Inject constructor(
         const val DONE = "\u0000done"
         private const val ENDED_KEEP_MS = 5_000L
         private const val NO_TOOLS_MS = 10 * 60_000L
-        /** The longest answer asked for: some services stop at a few hundred tokens by default. */
-        private const val ANSWER_TOKENS = 4096
+        /**
+         * The longest answer asked for: room for a whole page of code (some services stop at a few
+         * hundred tokens by default); a service that allows less names its limit and is asked again.
+         */
+        private const val ANSWER_TOKENS = 16384
+
+        /** Requests for the rest of one answer that hit the length limit, before it is left cut. */
+        private const val MAX_CONTINUES = 12
+
+        private val RESUMABLE = setOf(
+            AssistantError.Kind.CUT_OFF, AssistantError.Kind.TIMEOUT, AssistantError.Kind.NO_NETWORK,
+            AssistantError.Kind.SERVER, AssistantError.Kind.RATE_LIMIT, AssistantError.Kind.TOR_DOWN,
+        )
+
+        private const val CONTINUE = "(app) Your previous message stopped midway. Continue it exactly where it stopped: " +
+            "no repetition, no preface, no restart. If it stopped inside a code block, go on with the code in that same " +
+            "block without opening a new one, and close the block when the code is done."
+
+        /** The largest length a refusal names below what was asked (e.g. "must be <= 8192"). */
+        private fun allowedTokens(detail: String, asked: Int): Int? =
+            Regex("\\d{3,6}").findAll(detail).mapNotNull { it.value.toIntOrNull() }
+                .filter { it in 1024 until asked }.maxOrNull()
         private val MAX_TOKENS_PARAM = Regex("max_(completion_)?tokens", RegexOption.IGNORE_CASE)
         private val USAGE_PARAM = Regex("stream_options|include_usage", RegexOption.IGNORE_CASE)
         const val MAX_TOOL_ROUNDS = 5

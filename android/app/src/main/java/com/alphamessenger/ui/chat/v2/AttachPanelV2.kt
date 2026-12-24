@@ -408,11 +408,11 @@ fun AttachPanelV2(
                 ) {
                     AttachAction(stringResource(R.string.perm_camera), AlphaIcons.Outlined.CameraAlt, Color(0xFF3D8BFD), colors, onCamera)
                     AttachAction(stringResource(R.string.media_kind_file), AlphaIcons.Outlined.Folder, Color(0xFF2FB36B), colors, onFile)
-                    AttachAction(stringResource(R.string.attach_drawing), AlphaIcons.Outlined.Brush, Color(0xFFE5508A), colors) {
-                        com.alphamessenger.ui.media.editor.SketchUi.open = true
-                        onClose()
-                    }
                     if (!mediaOnly) {
+                        AttachAction(stringResource(R.string.attach_drawing), AlphaIcons.Outlined.Brush, Color(0xFFE5508A), colors) {
+                            com.alphamessenger.ui.media.editor.SketchUi.open = true
+                            onClose()
+                        }
                         AttachAction(stringResource(R.string.media_kind_music), AlphaIcons.Outlined.MusicNote, Color(0xFFF2832C), colors, onMusic)
                         AttachAction(stringResource(R.string.attach_geo), AlphaIcons.Outlined.LocationOn, Color(0xFF22A6D6), colors, onLocation)
                         AttachAction(stringResource(R.string.poll_label), AlphaIcons.Outlined.Poll, Color(0xFFDDA21C), colors) { com.alphamessenger.ui.chat.poll.PollUi.compose = true }

@@ -1111,6 +1111,9 @@ Nostr используется как транспорт.</string>
     <string name="attach_folders">Папки</string>
     <string name="attach_geo">Гео</string>
     <string name="attach_drawing">Рисунок</string>
+    <string name="sketch_paper">Фон</string>
+    <string name="sketch_paper_solid">Цвет</string>
+    <string name="sketch_paper_gradient">Градиент</string>
     <string name="sketch_discard_title">Удалить рисунок?</string>
     <string name="sketch_discard_text">Всё нарисованное будет потеряно.</string>
     <string name="attach_secret">Секрет</string>
@@ -2883,6 +2886,9 @@ Nostr используется как транспорт.</string>
     <string name="assistant_err_server_text">Что-то сломалось на стороне сервиса. Обычно это проходит, попробуйте ещё раз.</string>
     <string name="assistant_err_cut">Ответ оборвался</string>
     <string name="assistant_err_cut_text">Связь пропала на середине. Что успело прийти, показано выше.</string>
+    <string name="assistant_err_cut_resume">Связь прервалась на середине ответа. Нажмите «Продолжить», и он допишется с того же места.</string>
+    <string name="assistant_continue">Продолжить</string>
+    <string name="assistant_cut_length">Ответ достиг предела длины и обрывается здесь. Попросите продолжить.</string>
     <string name="assistant_err_empty">Пустой ответ</string>
     <string name="assistant_err_empty_text">Модель ничего не ответила. Повторите или переформулируйте.</string>
     <string name="assistant_err_refused">Сервис отказался отвечать</string>
@@ -3264,4 +3270,6 @@ Nostr используется как транспорт.</string>
     <string name="ban_screen_wiped_group">Сообщения и файлы группы удалены с этого устройства. Вернуться можно, только если администратор снимет блокировку.</string>
     <string name="ban_screen_wiped_channel">Публикации и файлы канала удалены с этого устройства. Вернуться можно, только если администратор снимет блокировку.</string>
     <string name="disband_screen_wiped">Сообщения и файлы удалены с этого устройства.</string>
+    <string name="assistant_made_count">Результаты · %1$d</string>
+    <string name="assistant_save_all">Сохранить все</string>
 </resources>

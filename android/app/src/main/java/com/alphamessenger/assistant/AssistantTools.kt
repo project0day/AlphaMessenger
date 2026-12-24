@@ -72,6 +72,18 @@ object AssistantTools {
             props("message" to str("A few words of the message to quote, exactly as written there.")),
             "message",
         ))
+        put(fn(
+            "send_file",
+            "Send the user a text file in the chat, which they can open, save or forward: whenever they ask for a file, or " +
+                "for a whole document, page, program or data set to keep. The content is the complete file, nothing left out; " +
+                "do not paste it into your message as well, a sentence about it is enough.",
+            props(
+                "name" to str("File name with its extension: app.html, notes.txt, data.json, table.csv, readme.md, script.py."),
+                "content" to str("The whole text of the file."),
+                "caption" to str("A short line shown with the file (optional)."),
+            ),
+            "name", "content",
+        ))
         if (p.imageModel.isNotBlank()) put(fn(
             "generate_image", "Draw a picture and show it to the user in the chat.",
             props(
@@ -165,7 +177,12 @@ object AssistantTools {
         val key: String,
         /** A line for the reasoning block ("🔎 query"). */
         val step: (String) -> Unit,
-        val generating: (GenKind?) -> Unit,
+        /** A tool starts making [GenKind] of this width-to-height shape; null when it is over. */
+        val generating: (GenKind?, Float) -> Unit,
+        /** What is being made is ready at this file: it shows in place at once. Its uid. */
+        val ready: (String) -> String = { "" },
+        /** The row for what was made (uid) is written. */
+        val madeStored: (String, String) -> Unit = { _, _ -> },
         /** Something was made for the user (an answer without words is then fine). */
         val stored: () -> Unit,
         /** A row to write once the answer is written: the card or picture sits under the words about it. */
@@ -207,8 +224,8 @@ object AssistantTools {
                     val prompt = a.optString("prompt").take(2000)
                     if (prompt.isBlank()) return "error: empty prompt"
                     run.step((if (wallpaper) "🖼 " else "🎨 ") + prompt.take(160))
-                    run.generating(GenKind.IMAGE)
                     val size = if (wallpaper) "1024x1792" else sizeOf(a.optString("size"))
+                    run.generating(GenKind.IMAGE, aspectOf(size))
                     // A service that draws only its own sizes refuses others: then the nearest of those.
                     val bytes = try {
                         AssistantClient.image(p, run.key, prompt, size)
@@ -220,16 +237,33 @@ object AssistantTools {
                     val file = mediaFile(run.ctx, "img", "png")
                     MediaVault.writeSealed(file, bytes)
                     val meta = com.alphamessenger.ui.chat.AlbumItemMetadata.extractImage(file.path)?.toJson()?.toString()
-                    run.post { run.repository.insertAssistantMedia(run.chatId, file.path, "image", if (wallpaper) WALLPAPER_CAPTION else null, meta) }
+                    val uid = run.ready(file.path)
+                    run.post { run.madeStored(uid, run.repository.insertAssistantMedia(run.chatId, file.path, "image", if (wallpaper) WALLPAPER_CAPTION else null, meta)) }
                     AssistantStore.log(p.name, JournalEntry.Kind.ACT, "image", p.imageModel)
                     run.stored()
                     if (wallpaper) "The wallpaper is in the chat with a button to set it; the user decides." else "The picture is shown to the user."
+                }
+                "send_file" -> {
+                    val name = safeFileName(a.optString("name"))
+                    val bytes = a.optString("content").toByteArray(Charsets.UTF_8)
+                    if (bytes.isEmpty()) return "error: empty content"
+                    if (bytes.size > MAX_FILE_BYTES) return "error: the file is over ${MAX_FILE_BYTES / 1_000_000} MB"
+                    run.step("📄 $name")
+                    // Its own folder: the chat names the file after it on disk.
+                    val dir = File(File(run.ctx.filesDir, "assistant_media"), "file_${System.nanoTime()}").apply { mkdirs() }
+                    val file = File(dir, name)
+                    MediaVault.writeSealed(file, bytes)
+                    val caption = a.optString("caption").trim().take(500).takeIf { it.isNotEmpty() }
+                    run.post { run.repository.insertAssistantMedia(run.chatId, file.path, "file", caption, null) }
+                    AssistantStore.log(p.name, JournalEntry.Kind.ACT, "file", name)
+                    run.stored()
+                    "The file $name is in the chat for the user to open, save or forward."
                 }
                 "speak" -> {
                     val text = a.optString("text").take(4000)
                     if (text.isBlank()) return "error: empty text"
                     run.step("🔊 " + text.take(120))
-                    run.generating(GenKind.VOICE)
+                    run.generating(GenKind.VOICE, 1f)
                     val bytes = AssistantClient.speech(p, run.key, text)
                     val plain = File(run.ctx.cacheDir, "voice_ai_${System.nanoTime()}.ogg").apply { writeBytes(bytes) }
                     val meta = try {
@@ -413,7 +447,7 @@ object AssistantTools {
         } catch (e: Exception) {
             "error: ${AssistantError.redact(e.message.orEmpty()).take(120)}"
         } finally {
-            run.generating(null)
+            run.generating(null, 1f)
         }
     }
 
@@ -421,6 +455,9 @@ object AssistantTools {
     const val WALLPAPER_CAPTION = "🖼"
 
     /** "WxH" within what services draw, sides rounded to 16; a square when unreadable. */
+    private fun aspectOf(size: String): Float =
+        size.split('x').mapNotNull { it.toIntOrNull() }.takeIf { it.size == 2 && it[1] > 0 }?.let { it[0].toFloat() / it[1] } ?: 1f
+
     private fun sizeOf(raw: String): String {
         val m = Regex("""(\d{3,4})\s*[xX×*]\s*(\d{3,4})""").find(raw) ?: return "1024x1024"
         fun side(v: String) = (v.toInt().coerceIn(256, 2048) + 8) / 16 * 16
@@ -433,6 +470,25 @@ object AssistantTools {
         val r = w.toFloat() / h
         return when { r > 1.2f -> "1792x1024"; r < 0.83f -> "1024x1792"; else -> "1024x1024" }
     }
+
+    /**
+     * A file name safe on disk and for opening: no path, no control or reserved characters,
+     * and never one the system would install or load as code.
+     */
+    private fun safeFileName(raw: String): String {
+        val clean = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[\\u0000-\\u001f:*?\"<>|]"), "").trim().trimStart('.').take(80)
+        val name = clean.ifBlank { "file.txt" }
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return when {
+            ext.isEmpty() -> "$name.txt"
+            ext in EXECUTABLE -> name.substringBeforeLast('.') + ".txt"
+            else -> name
+        }
+    }
+
+    private val EXECUTABLE = setOf("apk", "apks", "xapk", "apkm", "aab", "dex", "so", "jar", "odex", "oat")
+    private const val MAX_FILE_BYTES = 5_000_000
 
     private fun mediaFile(ctx: Context, prefix: String, ext: String): File =
         File(ctx.filesDir, "assistant_media").apply { mkdirs() }.let { File(it, "${prefix}_${System.currentTimeMillis()}.$ext") }

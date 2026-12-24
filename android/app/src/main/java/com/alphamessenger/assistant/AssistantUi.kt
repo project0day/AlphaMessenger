@@ -140,7 +140,13 @@ fun AssistantAvatar(size: Dp, modifier: Modifier = Modifier) {
 fun assistantRows(newestFirst: List<MessageUi>, live: AssistantEngine.Live?, nowIso: String): List<MessageUi> {
     val out = ArrayList<MessageUi>(newestFirst.size + 8)
     if (live != null) {
-        live.generating?.let { g -> out += MessageUi(id = LIVE_GEN + g.name, text = "", timestamp = nowIso, isOutgoing = false) }
+        // What the tools make, in its place from the first moment until its stored row shows.
+        live.made.filter { d -> d.storedId.isEmpty() || newestFirst.none { it.id == d.storedId } }.asReversed().forEach { d ->
+            out += MessageUi(
+                id = LIVE_GEN + d.kind.name + ":" + d.uid, text = d.path, timestamp = nowIso, isOutgoing = false,
+                mediaWidth = (d.aspect * ASPECT_UNIT).toInt(), mediaHeight = ASPECT_UNIT,
+            )
+        }
         // A part whose row is already in the list gives way to it in this same frame.
         val shown = live.parts.filter { p -> p.storedId.isEmpty() || newestFirst.none { it.id == p.storedId } }
         // Newest first: the last voice is the lowest.
@@ -160,29 +166,46 @@ fun assistantRows(newestFirst: List<MessageUi>, live: AssistantEngine.Live?, now
     }
     // The newest answer can be written again, unless one is on its way or the user spoke after it.
     var newestOpen = live == null
+    // What the assistant made since the last answer or question, newest first: shown with the
+    // answer, above its footer, one item as is and several as tiles.
+    val made = ArrayList<MessageUi>()
+    // Keyed by the newest message they show: the screen reads up to what its lowest row stands for.
+    fun flushMade() {
+        if (made.size > 1) {
+            out += MessageUi(
+                id = made.first().id + TILES_SUFFIX, text = "", timestamp = made.first().timestamp, isOutgoing = false,
+                assistantTiles = made.reversed(),
+            )
+        } else made.firstOrNull()?.let { out += it }
+        made.clear()
+    }
     for (m in newestFirst) {
-        if (m.isOutgoing) { newestOpen = false; out += m; continue }
+        if (m.isOutgoing) { flushMade(); newestOpen = false; out += m; continue }
         if (m.isMedia) {
-            if (m.mediaType == "image" && m.localMediaPath != null) {
-                out += MessageUi(id = m.id + WALLPAPER_SUFFIX, text = m.localMediaPath, timestamp = m.timestamp, isOutgoing = false)
+            if (m.senderId == ASSISTANT_SENDER && m.mediaType in MADE_TYPES && m.localMediaPath != null) {
+                // Pictures made within seconds arrive folded into an album: they are tiles here.
+                m.albumItems?.asReversed()?.let { made += it } ?: run { made += m }
+                continue
             }
+            flushMade()
             out += m
             continue
         }
         val err = AssistantMarks.errorOf(m.text)
-        if (err != null) { out += m.copy(text = "", assistantError = err); continue }
+        if (err != null) { flushMade(); out += m.copy(text = "", assistantError = err); continue }
         val plan = AssistantMarks.relaysOf(m.text)
-        if (plan != null) { out += m.copy(text = "", assistantRelays = plan); continue }
+        if (plan != null) { flushMade(); out += m.copy(text = "", assistantRelays = plan); continue }
         val meta = AssistantMarks.metaOf(m.text)
         val answer = AssistantMarks.answerOf(m.text)
         val newest = newestOpen && answer.isNotBlank()
         if (answer.isNotBlank()) newestOpen = false
         if (newest || meta?.usage != null) {
             out += MessageUi(
-                id = m.id + FOOTER_SUFFIX, text = "", timestamp = m.timestamp, isOutgoing = false,
+                id = (made.firstOrNull()?.id ?: m.id) + FOOTER_SUFFIX, text = "", timestamp = m.timestamp, isOutgoing = false,
                 assistantFooter = com.alphamessenger.ui.chat.AssistantFooterUi(m.id, answer, meta?.usage, newest),
             )
         }
+        flushMade()
         out += m.copy(text = answer)
         if (meta != null && meta.hasThinkingRow) {
             out += MessageUi(
@@ -191,13 +214,16 @@ fun assistantRows(newestFirst: List<MessageUi>, live: AssistantEngine.Live?, now
             )
         }
     }
+    flushMade()
     return out
 }
 
 const val LIVE_GEN = "assistant-live-gen:"
+private val MADE_TYPES = setOf("image", "video", "file")
+private const val TILES_SUFFIX = "#tiles"
 private const val THINK_SUFFIX = "#think"
 private const val FOOTER_SUFFIX = "#foot"
-private const val WALLPAPER_SUFFIX = "#wallpaper"
+private const val ASPECT_UNIT = 1000
 
 /**
  * What the list shows of [live]: the answer being written, or a written one until
@@ -207,7 +233,8 @@ private const val WALLPAPER_SUFFIX = "#wallpaper"
 fun shownLive(live: AssistantEngine.Live?, messages: List<MessageUi>): AssistantEngine.Live? {
     if (live == null || !live.done) return live
     val waiting = live.parts.filter { p -> messages.none { it.id == p.storedId } }
-    return if (waiting.isEmpty()) null else live.copy(parts = waiting)
+    val made = live.made.filter { d -> messages.none { it.id == d.storedId } }
+    return if (waiting.isEmpty() && made.isEmpty()) null else live.copy(parts = waiting, made = made)
 }
 
 /**
@@ -330,11 +357,9 @@ class AnswerPin {
 }
 
 
-/** What is being made, if [id] is its placeholder row. */
-fun liveGenOf(id: String): GenKind? = id.takeIf { it.startsWith(LIVE_GEN) }?.let { runCatching { GenKind.valueOf(it.removePrefix(LIVE_GEN)) }.getOrNull() }
-
-/** The picture's file, if [id] is its "Set as wallpaper" row. */
-fun wallpaperRowPath(m: MessageUi): String? = m.text.takeIf { m.id.endsWith(WALLPAPER_SUFFIX) && it.isNotBlank() }
+/** What is being made, if [id] is its live row. */
+fun liveGenOf(id: String): GenKind? = id.takeIf { it.startsWith(LIVE_GEN) }
+    ?.let { runCatching { GenKind.valueOf(it.removePrefix(LIVE_GEN).substringBefore(':')) }.getOrNull() }
 
 /**
  * The model's reasoning, open to the side of the chat rather than in a box: while it thinks,
@@ -554,104 +579,54 @@ private fun shimmer(colors: AlphaColorScheme): Brush {
     )
 }
 
-/**
- * What is being made, before it exists: a soft wave drifts through the bubble
- * (a voice gets dancing bars), then the real picture or voice replaces it.
- */
+/** A voice message on its way: bars that breathe while it is spoken. */
 @Composable
-fun AssistantGenPlaceholder(kind: GenKind, colors: AlphaColorScheme) {
-    val t = rememberInfiniteTransition(label = "gen")
+fun AssistantVoicePlaceholder(colors: AlphaColorScheme) {
+    val t = rememberInfiniteTransition(label = "voice")
     val drift by t.animateFloat(0f, 1f, infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Reverse), label = "drift")
-    val sheen by t.animateFloat(-0.4f, 1.4f, infiniteRepeatable(tween(1700, easing = LinearEasing)), label = "sheen")
-    val label = stringResource(when (kind) {
-        GenKind.IMAGE -> R.string.assistant_gen_image
-        GenKind.VIDEO -> R.string.assistant_gen_video
-        GenKind.VOICE -> R.string.assistant_gen_voice
-    })
-    if (kind == GenKind.VOICE) {
-        Row(
-            Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp).clip(RoundedCornerShape(16.dp))
-                .background(colors.msgIn).padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            repeat(22) { i ->
-                val phase = ((drift * 6f + i * 0.37f) % 1f)
-                val h = 6f + 18f * kotlin.math.abs(kotlin.math.sin(phase * PI.toFloat()))
-                Box(Modifier.size(width = 3.dp, height = h.dp).clip(RoundedCornerShape(2.dp)).background(colors.accent.copy(alpha = 0.85f)))
-            }
-            Text(label, color = colors.textSecondary, fontSize = 12.5.sp, modifier = Modifier.padding(start = 8.dp))
-        }
-        return
-    }
-    Box(
-        Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
-            .size(width = 240.dp, height = if (kind == GenKind.VIDEO) 150.dp else 240.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF1C1F27)),
+    Row(
+        Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp).clip(RoundedCornerShape(16.dp))
+            .background(colors.msgIn).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Canvas(Modifier.matchParentSize()) {
-            val w = size.width
-            val h = size.height
-            fun blob(cx: Float, cy: Float, r: Float, c: Color) = drawCircle(
-                Brush.radialGradient(listOf(c, Color.Transparent), center = Offset(cx, cy), radius = r), radius = r, center = Offset(cx, cy),
-            )
-            blob(w * (0.25f + 0.35f * drift), h * (0.35f + 0.2f * drift), w * 0.6f, Color(0xFF7D8BFF).copy(alpha = 0.55f))
-            blob(w * (0.75f - 0.3f * drift), h * (0.7f - 0.25f * drift), w * 0.55f, Color(0xFF4FD8C8).copy(alpha = 0.45f))
-            blob(w * (0.5f + 0.2f * kotlin.math.sin(drift * 6.28f)), h * 0.15f, w * 0.4f, Color(0xFFFF8CC8).copy(alpha = 0.35f))
-            // A band of light sweeping across.
-            val x = w * sheen
-            drawRect(Brush.linearGradient(
-                listOf(Color.Transparent, Color.White.copy(alpha = 0.13f), Color.Transparent),
-                start = Offset(x - w * 0.3f, 0f), end = Offset(x + w * 0.3f, h),
-            ))
+        repeat(22) { i ->
+            val phase = ((drift * 6f + i * 0.37f) % 1f)
+            val h = 6f + 18f * kotlin.math.abs(kotlin.math.sin(phase * PI.toFloat()))
+            Box(Modifier.size(width = 3.dp, height = h.dp).clip(RoundedCornerShape(2.dp)).background(colors.accent.copy(alpha = 0.85f)))
         }
-        Text(
-            label, color = Color.White, fontSize = 12.sp,
-            modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)
-                .clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.4f)).padding(horizontal = 8.dp, vertical = 3.dp),
-        )
+        Text(stringResource(R.string.assistant_gen_voice), color = colors.textSecondary, fontSize = 12.5.sp, modifier = Modifier.padding(start = 8.dp))
     }
 }
 
-/** Under a picture of the assistant: put it behind the chats, after a yes. */
+/** Puts [path] behind the chats, after a yes. */
 @Composable
-fun AssistantWallpaperChip(path: String, colors: AlphaColorScheme) {
+internal fun WallpaperDialog(path: String, colors: AlphaColorScheme, onClose: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val themeVm: com.alphamessenger.ui.theme.ThemeViewModel = androidx.hilt.navigation.compose.hiltViewModel()
-    var asking by remember { mutableStateOf(false) }
-    Text(
-        stringResource(R.string.assistant_set_wallpaper),
-        color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 14.dp, top = 2.dp, bottom = 6.dp)
-            .clip(RoundedCornerShape(12.dp)).background(colors.bgSecondary)
-            .clickable { asking = true }.padding(horizontal = 12.dp, vertical = 6.dp),
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = colors.bgSecondary,
+        title = { Text(stringResource(R.string.assistant_set_wallpaper_q), color = colors.textPrimary) },
+        text = { Text(stringResource(R.string.assistant_set_wallpaper_text), color = colors.textSecondary) },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                onClose()
+                // The wallpaper is read by the image loader: it gets a plain copy.
+                val dir = java.io.File(ctx.filesDir, "wallpapers").apply { mkdirs() }
+                val out = java.io.File(dir, "ai_${System.currentTimeMillis()}.png")
+                val ok = runCatching { com.alphamessenger.data.MediaVault.copyPlain(java.io.File(path), out) }.isSuccess
+                if (ok) {
+                    themeVm.setChatWallpaper(com.alphamessenger.ui.theme.ChatWallpaper.Gallery("gallery:${out.path}", "file://${out.path}"))
+                    AssistantStore.log("", JournalEntry.Kind.ACT, "wallpaper", "")
+                    android.widget.Toast.makeText(ctx, ctx.getString(R.string.assistant_wallpaper_set), android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }) { Text(stringResource(R.string.assistant_set_wallpaper_yes), color = colors.accent) }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onClose) { Text(stringResource(R.string.common_cancel), color = colors.textMuted) }
+        },
     )
-    if (asking) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { asking = false },
-            containerColor = colors.bgSecondary,
-            title = { Text(stringResource(R.string.assistant_set_wallpaper_q), color = colors.textPrimary) },
-            text = { Text(stringResource(R.string.assistant_set_wallpaper_text), color = colors.textSecondary) },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    asking = false
-                    // The wallpaper is read by the image loader: it gets a plain copy.
-                    val dir = java.io.File(ctx.filesDir, "wallpapers").apply { mkdirs() }
-                    val out = java.io.File(dir, "ai_${System.currentTimeMillis()}.png")
-                    val ok = runCatching { com.alphamessenger.data.MediaVault.copyPlain(java.io.File(path), out) }.isSuccess
-                    if (ok) {
-                        themeVm.setChatWallpaper(com.alphamessenger.ui.theme.ChatWallpaper.Gallery("gallery:${out.path}", "file://${out.path}"))
-                        AssistantStore.log("", JournalEntry.Kind.ACT, "wallpaper", "")
-                        android.widget.Toast.makeText(ctx, ctx.getString(R.string.assistant_wallpaper_set), android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text(stringResource(R.string.assistant_set_wallpaper_yes), color = colors.accent) }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { asking = false }) { Text(stringResource(R.string.common_cancel), color = colors.textMuted) }
-            },
-        )
-    }
 }
 
 /** Relay changes offered by the assistant: applied only by the user's tap. */
@@ -739,7 +714,7 @@ fun AssistantErrorCard(
         }
         Text(text, color = colors.textPrimary, fontSize = 13.5.sp, lineHeight = 18.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErrorButton(stringResource(R.string.assistant_retry), colors, primary = true, onClick = onRetry)
+            ErrorButton(stringResource(if (e.resume) R.string.assistant_continue else R.string.assistant_retry), colors, primary = true, onClick = onRetry)
             if (e.kind in SETTINGS_KINDS) ErrorButton(stringResource(R.string.assistant_open_settings), colors, primary = false, onClick = onSettings)
         }
         if (e.detail.isNotBlank()) {
@@ -789,7 +764,8 @@ private fun errorWords(e: AssistantError): Pair<String, String> = when (e.kind) 
     AssistantError.Kind.RATE_LIMIT -> stringResource(R.string.assistant_err_rate) to
         (if (e.retryAfter > 0) stringResource(R.string.assistant_err_rate_wait, e.retryAfter) else stringResource(R.string.assistant_err_rate_text))
     AssistantError.Kind.SERVER -> stringResource(R.string.assistant_err_server) to stringResource(R.string.assistant_err_server_text)
-    AssistantError.Kind.CUT_OFF -> stringResource(R.string.assistant_err_cut) to stringResource(R.string.assistant_err_cut_text)
+    AssistantError.Kind.CUT_OFF -> stringResource(R.string.assistant_err_cut) to
+        stringResource(if (e.resume) R.string.assistant_err_cut_resume else R.string.assistant_err_cut_text)
     AssistantError.Kind.EMPTY -> stringResource(R.string.assistant_err_empty) to stringResource(R.string.assistant_err_empty_text)
     AssistantError.Kind.REFUSED -> stringResource(R.string.assistant_err_refused) to stringResource(R.string.assistant_err_refused_text)
     AssistantError.Kind.UNSUPPORTED_MEDIA -> stringResource(R.string.assistant_err_media) to

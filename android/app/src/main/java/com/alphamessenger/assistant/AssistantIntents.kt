@@ -28,6 +28,7 @@ object AssistantIntents {
     private val WEB = Regex("найди|поищ|поиск|загугл|интернет|сайт|ссылк|новост|погод|курс |search|google|web|site|link|news|weather|http|busca|cherche")
     private val IMAGE = Regex("картин|изображ|фото|рисунок|image|picture|photo|imagen|dessin")
     private val VOICE = Regex("голос|озвуч|скажи вслух|voice|aloud|speak|voz|voix")
+    private val FILE = Regex("файл|документ|скача|\\.(html?|txt|md|json|csv|py|js|xml)$E|${W}(txt|html|csv|json)$E|file|archivo|fichier")
 
     private val LOOK_TOOLS = setOf("propose_theme", "propose_pattern", "find_icons", "propose_wallpaper", "generate_image")
     private val ALWAYS = setOf("remember", "forget")
@@ -48,6 +49,7 @@ object AssistantIntents {
         if (WEB.containsMatchIn(text)) tools += setOf("web_search", "read_page", "open_url")
         if (IMAGE.containsMatchIn(text)) tools += setOf("generate_image", "propose_wallpaper")
         if (VOICE.containsMatchIn(text)) tools += "speak"
+        if (FILE.containsMatchIn(text)) tools += "send_file"
         val make = when {
             !look -> null
             themeAsked -> "propose_theme"

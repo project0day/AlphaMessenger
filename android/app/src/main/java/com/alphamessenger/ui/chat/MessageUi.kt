@@ -135,6 +135,8 @@ data class MessageUi(
     val assistantRelays: com.alphamessenger.assistant.RelayPlan? = null,
     /** The line under an assistant's answer: what it cost, and its actions on the newest one. */
     val assistantFooter: AssistantFooterUi? = null,
+    /** Several things the assistant made in one turn, oldest first, drawn together as tiles. */
+    val assistantTiles: List<MessageUi>? = null,
 ) {
     /** Anything filed as a sticker: its text is the pack's hidden tag, never words to select or edit. */
     val isStickerLike: Boolean get() = isSticker || stickerEmoji != null || stickerLink != null || stickerBuiltin != null

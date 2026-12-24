@@ -75,6 +75,7 @@ internal object AssistantAnthropic {
         tools: JSONArray?,
         onToolStart: (String) -> Unit,
         onUsage: (TokenUsage) -> Unit,
+        onCut: () -> Unit,
         onDelta: (thinking: String, answer: String) -> Unit,
     ): List<ToolCall> = withContext(Dispatchers.IO) {
         val model = ModelTraits.of(p.model)
@@ -115,7 +116,7 @@ internal object AssistantAnthropic {
                 when (reply.stopReason) {
                     "refusal" -> throw AssistantFailure(AssistantError(AssistantError.Kind.REFUSED))
                     // A tool call cut mid-arguments must not run.
-                    "max_tokens" -> if (reply.endsInToolUse()) throw AssistantFailure(AssistantError(AssistantError.Kind.CUT_OFF))
+                    "max_tokens" -> if (reply.endsInToolUse()) throw AssistantFailure(AssistantError(AssistantError.Kind.CUT_OFF)) else onCut()
                 }
                 reply.toolCalls()
             }

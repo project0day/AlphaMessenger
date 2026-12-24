@@ -62,6 +62,8 @@ data class AssistantError(
     val detail: String = "",
     /** Seconds the service asked to wait (429). */
     val retryAfter: Int = 0,
+    /** The answer above it stopped midway and can be finished from where it stopped. */
+    val resume: Boolean = false,
 ) {
     enum class Kind {
         // TOR_DOWN: only in answers stored while assistants could go through Tor.
@@ -69,12 +71,12 @@ data class AssistantError(
         RATE_LIMIT, SERVER, CUT_OFF, EMPTY, REFUSED, UNSUPPORTED_MEDIA, NOT_SET_UP, BAD_ADDRESS,
     }
 
-    fun toJson(): JSONObject = JSONObject().put("k", kind.name).put("c", code).put("d", detail).put("r", retryAfter)
+    fun toJson(): JSONObject = JSONObject().put("k", kind.name).put("c", code).put("d", detail).put("r", retryAfter).put("rs", resume)
 
     companion object {
         fun fromJson(o: JSONObject) = AssistantError(
             runCatching { Kind.valueOf(o.optString("k")) }.getOrDefault(Kind.SERVER),
-            o.optInt("c"), o.optString("d"), o.optInt("r"),
+            o.optInt("c"), o.optString("d"), o.optInt("r"), o.optBoolean("rs"),
         )
 
         /** An HTTP failure: the status decides the kind, the body adds the reason. */

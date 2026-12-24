@@ -2028,10 +2028,20 @@ fun ChatScreen(
                         com.alphamessenger.assistant.AssistantThinkingRow(msg.assistantThinking, colors)
                     } else if (msg.assistantFooter != null) {
                         com.alphamessenger.assistant.AssistantAnswerFooter(chatId, msg.assistantFooter, colors) { viewModel.assistant.regenerate(chatId) }
-                    } else if (isAssistant && com.alphamessenger.assistant.liveGenOf(msg.id) != null) {
-                        com.alphamessenger.assistant.AssistantGenPlaceholder(com.alphamessenger.assistant.liveGenOf(msg.id)!!, colors)
-                    } else if (isAssistant && com.alphamessenger.assistant.wallpaperRowPath(msg) != null) {
-                        com.alphamessenger.assistant.AssistantWallpaperChip(com.alphamessenger.assistant.wallpaperRowPath(msg)!!, colors)
+                    } else if (isAssistant && com.alphamessenger.assistant.isAssistantOwnRow(msg)) {
+                        com.alphamessenger.assistant.AssistantOwnRow(
+                            msg, colors,
+                            onMedia = { path, id ->
+                                fullscreenMediaMessageId = id
+                                fullscreenMediaPath = path
+                            },
+                            onMenu = { m, spot ->
+                                if (!selectionMode) {
+                                    bubbleBounds[m.id] = spot
+                                    actionSheetMsg = m
+                                }
+                            },
+                        )
                     } else if (msg.assistantRelays != null) {
                         com.alphamessenger.assistant.AssistantRelayCard(msg.id, msg.assistantRelays, colors) { done ->
                             viewModel.assistant.applyRelays(chatId, msg.id, msg.assistantRelays, done)
@@ -4484,6 +4494,7 @@ private fun MessageBubble(
                     colors = colors,
                     modifier = Modifier.padding(top = 3.dp),
                     surface = com.alphamessenger.ui.chat.bubbles.ReactionSurface.Media,
+                    inBubble = false,
                 )
             }
         },
@@ -4526,6 +4537,8 @@ private fun MessageBubble(
                     mediaActions = mediaActions,
                     onAlbumAction = onAlbumAction,
                 )
+            } else if (LocalPlainIncoming.current && com.alphamessenger.assistant.isAssistantMade(message)) {
+                com.alphamessenger.assistant.AssistantMadeCard(message, colors, onTap, onLongPress, onMediaClick)
             } else if (message.isMedia && message.mediaType == "location") {
                 // Location → map card wrapped in a normal message bubble (colour,
                 // time, status ticks). Tap opens the fullscreen interactive map.

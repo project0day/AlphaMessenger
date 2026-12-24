@@ -54,18 +54,19 @@ fun SketchFlow(colors: AlphaColorScheme, store: MediaDraftStore, onAdded: () -> 
             item = item,
             colors = colors,
             sketch = true,
+            onPaper = { p -> withContext(Dispatchers.IO) { repaint(item, p) } },
             onCancel = {
-                MediaDraftStore.cleanupTemporaries(context, listOf(item))
+                discardSheets(item)
                 close()
             },
             onApply = { edited, photo ->
                 if (!edited.isDirty && photo.uri == item.uri) {
-                    MediaDraftStore.cleanupTemporaries(context, listOf(item))
+                    discardSheets(item)
                     close()
                     return@PhotoEditorScreen
                 }
-                // A crop returns its own file: the blank sheet is then no longer needed.
-                if (photo.uri != item.uri) MediaDraftStore.cleanupTemporaries(context, listOf(item))
+                // Earlier sheets of this drawing are no longer needed; the one sent is kept.
+                sheetDir(item)?.listFiles()?.forEach { if (Uri.fromFile(it) != photo.uri) it.delete() }
                 store.add(edited.applyTo(photo))
                 store.setCurrent(store.size - 1)
                 close()
@@ -75,18 +76,51 @@ fun SketchFlow(colors: AlphaColorScheme, store: MediaDraftStore, onAdded: () -> 
     }
 }
 
-/** A white portrait page in the draft directory, so an abandoned one is swept with the rest. */
+/** A white portrait page in its own draft directory, so an abandoned one is swept with the rest. */
 private suspend fun blankSheet(context: Context): MediaDraftItem? {
     val dir = File(context.cacheDir, "${MediaDraftStore.DRAFT_DIR}/${System.currentTimeMillis()}").apply { mkdirs() }
     val file = File(dir, "drawing.png")
-    val page = Bitmap.createBitmap(SHEET_WIDTH, SHEET_HEIGHT, Bitmap.Config.ARGB_8888)
-    page.eraseColor(android.graphics.Color.WHITE)
-    val written = runCatching { file.outputStream().use { page.compress(Bitmap.CompressFormat.PNG, 100, it) } }.isSuccess
-    page.recycle()
-    if (!written) return null
+    if (!writeSheet(file, Paper.WHITE)) return null
     return MediaDraftFactory.fromUri(context, Uri.fromFile(file), MediaDraftItem.Source.CAMERA)
         .getOrNull()
         ?.copy(deleteAfterUse = true)
+}
+
+/** Every page of a drawing lives in the directory made for it. */
+private fun sheetDir(item: MediaDraftItem): File? = item.uri.path?.let { File(it).parentFile }
+
+private fun discardSheets(item: MediaDraftItem) {
+    sheetDir(item)?.deleteRecursively()
+}
+
+/** A new page in [paper]: a fresh name, so the editor reads it again; the previous page goes. */
+private fun repaint(item: MediaDraftItem, paper: Paper): Uri? {
+    val dir = sheetDir(item) ?: return null
+    val file = File(dir, "drawing_${System.nanoTime()}.png")
+    if (!writeSheet(file, paper)) return null
+    dir.listFiles()?.forEach { if (it != file) it.delete() }
+    return Uri.fromFile(file)
+}
+
+private fun writeSheet(file: File, paper: Paper): Boolean {
+    val page = Bitmap.createBitmap(SHEET_WIDTH, SHEET_HEIGHT, Bitmap.Config.ARGB_8888)
+    val bottom = paper.bottom
+    if (bottom == null) page.eraseColor(paper.top) else {
+        val w = SHEET_WIDTH.toFloat()
+        val h = SHEET_HEIGHT.toFloat()
+        val (x1, y1) = when (paper.direction) {
+            Paper.ACROSS -> w to 0f
+            Paper.DIAGONAL -> w to h
+            else -> 0f to h
+        }
+        val paint = android.graphics.Paint().apply {
+            shader = android.graphics.LinearGradient(0f, 0f, x1, y1, paper.top, bottom, android.graphics.Shader.TileMode.CLAMP)
+        }
+        android.graphics.Canvas(page).drawRect(0f, 0f, w, h, paint)
+    }
+    val written = runCatching { file.outputStream().use { page.compress(Bitmap.CompressFormat.PNG, 100, it) } }.isSuccess
+    page.recycle()
+    return written
 }
 
 private const val SHEET_WIDTH = 1080

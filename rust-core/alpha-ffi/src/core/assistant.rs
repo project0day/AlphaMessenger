@@ -211,7 +211,7 @@ impl AlphaMessengerCore {
         if !is_assistant_chat(&chat_id) {
             return Err(MessengerError::InvalidArgument { description: "not an assistant chat".into() });
         }
-        if !matches!(media_type.as_str(), "image" | "video" | "audio") {
+        if !matches!(media_type.as_str(), "image" | "video" | "audio" | "file") {
             return Err(MessengerError::InvalidArgument { description: "bad media type".into() });
         }
         {

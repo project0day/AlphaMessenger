@@ -141,10 +141,12 @@ object AssistantClient {
         countUsage: Boolean = false,
         /** What the request cost, when the service says (once, at the end). */
         onUsage: (TokenUsage) -> Unit = {},
+        /** The answer stopped at its length limit, not at its end. */
+        onCut: () -> Unit = {},
         onDelta: (thinking: String, answer: String) -> Unit,
     ): List<ToolCall> = withContext(Dispatchers.IO) {
         checkAddress(p.endpoint)
-        if (AssistantAnthropic.handles(p.endpoint)) return@withContext AssistantAnthropic.chat(p, key, turns, tools, onToolStart, onUsage, onDelta)
+        if (AssistantAnthropic.handles(p.endpoint)) return@withContext AssistantAnthropic.chat(p, key, turns, tools, onToolStart, onUsage, onCut, onDelta)
         val messages = JSONArray()
         for (t in turns) {
             val o = JSONObject().put("role", t.role)
@@ -190,6 +192,7 @@ object AssistantClient {
                 val type = r.header("Content-Type").orEmpty()
                 val source = r.body?.source() ?: throw AssistantFailure(AssistantError(AssistantError.Kind.EMPTY))
                 val split = ThinkSplitter(onDelta)
+                var reason: String? = null
                 if (!type.contains("event-stream")) {
                     // The service ignored "stream": one whole answer.
                     val o = runCatching { JSONObject(source.readUtf8()) }.getOrNull()
@@ -198,7 +201,9 @@ object AssistantClient {
                     split.feed(m?.optString("reasoning_content").orEmpty() + m?.optString("reasoning").orEmpty(), m?.optString("content")?.takeIf { it != "null" }.orEmpty())
                     m?.optJSONArray("tool_calls")?.let { addCalls(calls, it, onToolStart) }
                     TokenUsage.of(o.optJSONObject("usage"))?.let(onUsage)
-                    finishOf(o.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason"))
+                    reason = o.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason")
+                    finishOf(reason)
+                    if (reason == "length") onCut()
                     return@use
                 }
                 var done = false
@@ -225,13 +230,18 @@ object AssistantClient {
                             d.optJSONArray("tool_calls")?.let { addCalls(calls, it, onToolStart) }
                         }
                         val fin = choice.optString("finish_reason").takeIf { it.isNotBlank() && it != "null" }
-                        if (fin != null) { finishOf(fin); done = true }
+                        if (fin != null) { finishOf(fin); reason = fin; done = true }
                     }
                 } catch (e: IOException) {
                     throw AssistantFailure(AssistantError(AssistantError.Kind.CUT_OFF, detail = e.message.orEmpty().take(120)))
                 }
                 if (!done) throw AssistantFailure(AssistantError(AssistantError.Kind.CUT_OFF))
                 usage?.let(onUsage)
+                if (reason == "length") {
+                    // A tool call cut mid-arguments must not run.
+                    if (calls.slots.isNotEmpty()) throw AssistantFailure(AssistantError(AssistantError.Kind.CUT_OFF))
+                    onCut()
+                }
             }
         } finally {
             cancel?.dispose()

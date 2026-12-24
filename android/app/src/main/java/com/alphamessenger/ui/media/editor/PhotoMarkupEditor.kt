@@ -250,6 +250,8 @@ internal fun MarkupTools(
     onSticker: () -> Unit,
     onUndo: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The sheet's colour or gradient (a drawing on a blank sheet only). */
+    onPaper: (() -> Unit)? = null,
 ) {
     Column(modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Row(
@@ -265,6 +267,7 @@ internal fun MarkupTools(
                 ) { Box(Modifier.size((6 + w * 700).dp.coerceAtMost(24.dp)).clip(CircleShape).background(color)) }
             }
             Spacer(Modifier.weight(1f))
+            if (onPaper != null) ToolButton(AlphaIcons.Outlined.Palette, stringResource(R.string.sketch_paper), onClick = onPaper)
             ToolButton(AlphaIcons.Outlined.TextFields, stringResource(R.string.editor_action_text), onClick = onText)
             ToolButton(EditorIcons.Sticker, stringResource(R.string.editor_action_sticker), onClick = onSticker)
             ToolButton(AlphaIcons.Outlined.Undo, stringResource(R.string.editor_undo), enabled = canUndo, onClick = onUndo)
@@ -357,7 +360,7 @@ private fun ColorPickerSheet(initial: Color, onPick: (Color) -> Unit, onDismiss:
     var value by remember { mutableFloatStateOf(hsv[2]) }
     val picked = Color.hsv(hue, sat, value)
     com.alphamessenger.ui.components.AlphaSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp).navigationBarsPadding()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 22.dp, bottom = 16.dp).navigationBarsPadding()) {
             Box(
                 Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(14.dp))
                     .background(Brush.horizontalGradient(listOf(Color.White, Color.hsv(hue, 1f, 1f))))
@@ -603,5 +606,149 @@ internal fun StickerPickSheet(
                 }
             }
         }
+    }
+}
+
+/** The sheet under a drawing: one colour, or [bottom] blending in along [direction]. */
+data class Paper(val top: Int, val bottom: Int? = null, val direction: Int = DOWN) {
+    val isGradient: Boolean get() = bottom != null
+
+    /** Average brightness, to keep the brush visible on it. */
+    val brightness: Float
+        get() = (MarkupRenderer.brightness(top) + MarkupRenderer.brightness(bottom ?: top)) / 2f
+
+    fun brush(): Brush {
+        val a = Color(top)
+        val b = Color(bottom ?: top)
+        return when (direction) {
+            ACROSS -> Brush.horizontalGradient(listOf(a, b))
+            DIAGONAL -> Brush.linearGradient(listOf(a, b))
+            else -> Brush.verticalGradient(listOf(a, b))
+        }
+    }
+
+    companion object {
+        const val DOWN = 0
+        const val ACROSS = 1
+        const val DIAGONAL = 2
+        val WHITE = Paper(android.graphics.Color.WHITE)
+    }
+}
+
+private val PAPER_GRADIENTS = listOf(
+    Paper(0xFFFF9A8B.toInt(), 0xFFFF6A88.toInt()),
+    Paper(0xFFA18CD1.toInt(), 0xFFFBC2EB.toInt()),
+    Paper(0xFF84FAB0.toInt(), 0xFF8FD3F4.toInt()),
+    Paper(0xFFFCCB90.toInt(), 0xFFD57EEB.toInt()),
+    Paper(0xFF0F2027.toInt(), 0xFF2C5364.toInt()),
+    Paper(0xFF232526.toInt(), 0xFF414345.toInt()),
+    Paper(0xFFF6D365.toInt(), 0xFFFDA085.toInt()),
+    Paper(0xFF30CFD0.toInt(), 0xFF330867.toInt()),
+)
+
+/** Choosing the sheet: a plain colour, or a gradient with its two ends and direction. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun PaperSheet(colors: AlphaColorScheme, initial: Paper, onPick: (Paper) -> Unit, onDismiss: () -> Unit) {
+    var paper by remember { mutableStateOf(initial) }
+    // Which end of a gradient the colour row changes: 0 the start, 1 the end.
+    var end by remember { mutableStateOf(0) }
+    com.alphamessenger.ui.components.AlphaSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 16.dp).navigationBarsPadding()) {
+            Box(
+                Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(120.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(paper.brush())
+                    .border(1.dp, colors.alphaBorder, RoundedCornerShape(16.dp)),
+            )
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(R.string.sketch_paper_solid to false, R.string.sketch_paper_gradient to true).forEach { (label, gradient) ->
+                    val on = paper.isGradient == gradient
+                    Text(
+                        stringResource(label), color = if (on) colors.bgPrimary else colors.textSecondary,
+                        fontSize = 14.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) colors.accent else colors.bgTertiary)
+                            .clickable {
+                                end = 0
+                                paper = if (gradient) paper.copy(bottom = paper.bottom ?: PAPER_GRADIENTS[0].bottom, top = if (paper.isGradient) paper.top else PAPER_GRADIENTS[0].top)
+                                else paper.copy(bottom = null)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
+                    )
+                }
+            }
+            if (paper.isGradient) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PAPER_GRADIENTS.forEach { g ->
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape).background(g.copy(direction = paper.direction).brush())
+                                .clickable { paper = g.copy(direction = paper.direction) },
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    listOf(paper.top, paper.bottom ?: paper.top).forEachIndexed { i, c ->
+                        val on = end == i
+                        Box(
+                            Modifier.size(36.dp).clip(CircleShape)
+                                .border(if (on) 3.dp else 1.dp, if (on) colors.accent else colors.alphaBorder, CircleShape)
+                                .padding(4.dp).clip(CircleShape).background(Color(c))
+                                .clickable { end = i },
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    listOf(Paper.DOWN, Paper.ACROSS, Paper.DIAGONAL).forEach { d ->
+                        val on = paper.direction == d
+                        Box(
+                            Modifier.size(36.dp).clip(CircleShape).background(if (on) colors.bgTertiary else Color.Transparent)
+                                .clickable { paper = paper.copy(direction = d) },
+                            contentAlignment = Alignment.Center,
+                        ) { DirectionMark(d, colors.textPrimary) }
+                    }
+                }
+            }
+            ColorChooser(
+                Color(if (paper.isGradient && end == 1) paper.bottom!! else paper.top),
+                { c -> paper = if (paper.isGradient && end == 1) paper.copy(bottom = c.toArgb()) else paper.copy(top = c.toArgb()) },
+                Modifier.padding(top = 14.dp),
+            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 16.dp)) {
+                Spacer(Modifier.weight(1f))
+                Text(
+                    stringResource(R.string.common_done), color = colors.bgPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(colors.accent)
+                        .clickable { onPick(paper) }.padding(horizontal = 22.dp, vertical = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+/** An arrow along a gradient direction. */
+@Composable
+private fun DirectionMark(direction: Int, tint: Color) {
+    Canvas(Modifier.size(18.dp)) {
+        val w = size.width
+        val s = 2.dp.toPx()
+        val (from, to) = when (direction) {
+            Paper.ACROSS -> Offset(0f, w / 2f) to Offset(w, w / 2f)
+            Paper.DIAGONAL -> Offset(w * 0.1f, w * 0.1f) to Offset(w * 0.9f, w * 0.9f)
+            else -> Offset(w / 2f, 0f) to Offset(w / 2f, w)
+        }
+        drawLine(tint, from, to, s, androidx.compose.ui.graphics.StrokeCap.Round)
+        val dx = to.x - from.x
+        val dy = to.y - from.y
+        val len = kotlin.math.hypot(dx, dy)
+        val ux = dx / len
+        val uy = dy / len
+        val head = w * 0.35f
+        drawLine(tint, to, Offset(to.x - head * (ux - uy * 0.7f), to.y - head * (uy + ux * 0.7f)), s, androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(tint, to, Offset(to.x - head * (ux + uy * 0.7f), to.y - head * (uy - ux * 0.7f)), s, androidx.compose.ui.graphics.StrokeCap.Round)
     }
 }

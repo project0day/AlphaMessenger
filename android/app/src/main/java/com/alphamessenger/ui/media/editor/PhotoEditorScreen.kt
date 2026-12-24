@@ -60,6 +60,8 @@ fun PhotoEditorScreen(
     onCancel: () -> Unit,
     /** A blank sheet to draw on: opens on the brush, and Done finishes at once. */
     sketch: Boolean = false,
+    /** Repaints the blank sheet and returns its new file (a sketch only). */
+    onPaper: (suspend (Paper) -> android.net.Uri?)? = null,
     /** The edits and the photo they apply to (the draft's own, or a cropped copy). */
     onApply: (PhotoEditState, MediaDraftItem) -> Unit,
 ) {
@@ -81,6 +83,8 @@ fun PhotoEditorScreen(
     var textLook by remember {
         mutableStateOf(PhotoMarkup.Sticker(text = "", y = 0.4f, size = NEW_TEXT_SIZE, color = android.graphics.Color.WHITE))
     }
+    var paper by remember(item.id) { mutableStateOf(Paper.WHITE) }
+    var pickPaper by remember { mutableStateOf(false) }
     val change = { m: PhotoMarkup ->
         history.add(state.markup)
         state = state.withMarkup(m)
@@ -212,6 +216,7 @@ fun PhotoEditorScreen(
                         state = state.withMarkup(history.removeAt(history.lastIndex))
                     },
                     modifier = Modifier.navigationBarsPadding(),
+                    onPaper = onPaper?.let { { pickPaper = true } },
                 )
             } else {
                 EditorActionBar(
@@ -279,6 +284,26 @@ fun PhotoEditorScreen(
                 }
             },
             containerColor = colors.bgSecondary,
+        )
+    }
+
+    val repaint = onPaper
+    if (pickPaper && repaint != null) {
+        PaperSheet(
+            colors = colors,
+            initial = paper,
+            onPick = { p ->
+                pickPaper = false
+                scope.launch {
+                    val uri = repaint(p) ?: return@launch
+                    paper = p
+                    source = source.copy(uri = uri, sizeBytes = MediaDraftItem.SIZE_UNKNOWN)
+                    // Keep the brush visible on the new sheet.
+                    if (p.brightness < 0.35f && brush == Color.Black) brush = Color.White
+                    if (p.brightness > 0.65f && brush == Color.White) brush = Color.Black
+                }
+            },
+            onDismiss = { pickPaper = false },
         )
     }
 
