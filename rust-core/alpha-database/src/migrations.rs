@@ -202,6 +202,11 @@ fn migrations() -> Vec<Migration> {
             description: "Assistant replies found by their answer",
             sql: include_str!("migrations/038_assistant_search.sql"),
         },
+        Migration {
+            version: 39,
+            description: "A message's place in its chat apart from its time",
+            sql: include_str!("migrations/039_message_place.sql"),
+        },
     ]
 }
 

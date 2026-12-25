@@ -2,7 +2,6 @@ package com.alphamessenger.ui.chatlist
 
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -12,8 +11,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,12 +36,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
 import com.alphamessenger.ui.theme.bgBottom
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -153,13 +154,15 @@ fun TabPill(
     onSelect: (ChatListViewModel.BottomTab) -> Unit,
     colors: AlphaColorScheme,
     modifier: Modifier = Modifier,
+    /** How far the capsule is drawn in to its right end: 0 = whole, 1 = the round button's size. */
+    fold: () -> Float = { 0f },
 ) {
     val ctx = LocalContext.current
     val labels = TabDockPrefs.labels
     val shape = RoundedCornerShape(32.dp)
     Row(
         modifier
-
+            .foldToEnd(fold)
             .clip(shape)
             .then(
                 LocalDockHaze.current?.let { haze ->
@@ -168,6 +171,7 @@ fun TabPill(
             )
             .border(1.dp, colors.alphaBorder, shape)
             .height(if (labels) 64.dp else 56.dp)
+            .keepWidth(fold)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -218,6 +222,26 @@ fun TabPill(
     }
 }
 
+/** Takes only the right part of its width as [fold] grows, down to a round button's. */
+private fun Modifier.foldToEnd(fold: () -> Float) = layout { measurable, constraints ->
+    val f = fold().coerceIn(0f, 1f)
+    val full = constraints.maxWidth
+    val w = if (f == 0f) full else androidx.compose.ui.util.lerp(full, 60.dp.roundToPx().coerceAtMost(full), f)
+    val p = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+    layout(full, p.height) { p.place(full - w, 0) }
+}
+
+/** The tabs keep their places at full width while the capsule closes over them, and fade out. */
+private fun Modifier.keepWidth(fold: () -> Float) = this
+    .layout { measurable, constraints ->
+        val f = fold().coerceIn(0f, 1f)
+        val end = 60.dp.roundToPx()
+        val full = if (f >= 1f || constraints.maxWidth <= end) constraints.maxWidth
+            else ((constraints.maxWidth - end * f) / (1f - f)).toInt()
+        val p = measurable.measure(constraints.copy(minWidth = full, maxWidth = full))
+        layout(constraints.maxWidth, p.height) { p.placeWithLayer(constraints.maxWidth - full, 0) { alpha = (1f - f * 1.7f).coerceIn(0f, 1f) } }
+    }
+
 @Composable
 fun DockFab(action: DockAction, colors: AlphaColorScheme, modifier: Modifier = Modifier) {
     Box(
@@ -234,8 +258,10 @@ fun DockFab(action: DockAction, colors: AlphaColorScheme, modifier: Modifier = M
     }
 }
 
-/** The bottom dock: capsule + round button; leaves downward, comes back with a pop. */
-@OptIn(ExperimentalAnimationApi::class)
+/**
+ * The bottom dock: capsule + round button. Scrolling down draws the capsule into the button,
+ * which stays; scrolling up lets it out again.
+ */
 @Composable
 fun BottomTabDock(
     visible: Boolean,
@@ -248,33 +274,42 @@ fun BottomTabDock(
 ) {
     // The dock's haze reaches under the navigation buttons: no scrim over it.
     if (visible) com.alphamessenger.ui.theme.NavigationBarColor(androidx.compose.ui.graphics.Color.Transparent)
-    AnimatedVisibility(
-        visible = visible,
-        modifier = modifier,
-        enter = slideInVertically(spring(dampingRatio = 0.82f, stiffness = 420f)) { it } + fadeIn(tween(160)),
-        exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(160)),
-    ) {
-        Row(
-            Modifier.fillMaxWidth()
-                // A haze under the dock and the navigation buttons: the list fades out, no band.
-                .drawBehind {
-                    drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0f to colors.bgBottom.copy(alpha = 0f), 0.55f to colors.bgBottom.copy(alpha = 0.6f), 1f to colors.bgBottom.copy(alpha = 0.9f)))
-                }
-                .navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 14.dp, top = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            TabPill(tabs, selected, onSelect, colors, Modifier.weight(1f))
-            if (action != null) {
-                DockFab(
-                    action, colors,
-                    Modifier.animateEnterExit(
-                        enter = scaleIn(spring(dampingRatio = 0.45f, stiffness = 500f), initialScale = 0.4f),
-                        exit = scaleOut(tween(160), targetScale = 0.4f),
-                    ),
-                )
+    // 0 = the capsule stands whole, 1 = it is inside the button.
+    val fold = androidx.compose.animation.core.animateFloatAsState(
+        if (visible) 0f else 1f, spring(dampingRatio = if (visible) 0.8f else 1f, stiffness = 340f, visibilityThreshold = 0.001f), label = "dockFold",
+    )
+    val gone by remember { androidx.compose.runtime.derivedStateOf { fold.value > 0.995f } }
+    androidx.compose.ui.layout.Layout(
+        modifier = modifier.fillMaxWidth()
+            // A haze under the dock and the navigation buttons: the list fades out, no band.
+            .drawBehind {
+                val a = (1f - fold.value).coerceIn(0f, 1f)
+                if (a > 0f) drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
+                    0f to colors.bgBottom.copy(alpha = 0f), 0.55f to colors.bgBottom.copy(alpha = 0.6f * a), 1f to colors.bgBottom.copy(alpha = 0.9f * a)))
             }
+            .navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 14.dp, top = 12.dp),
+        content = {
+            Box(Modifier.layoutId("pill")) { if (!gone) TabPill(tabs, selected, onSelect, colors, fold = { fold.value }) }
+            Box(Modifier.layoutId("button")) {
+                // Swells a little as the capsule goes in or comes out.
+                if (action != null) DockFab(action, colors, Modifier.graphicsLayer {
+                    val f = fold.value.coerceIn(0f, 1f)
+                    val s = 1f + 0.1f * kotlin.math.sin(Math.PI.toFloat() * f)
+                    scaleX = s; scaleY = s
+                })
+            }
+        },
+    ) { measurables, constraints ->
+        val button = measurables.first { it.layoutId == "button" }.measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val gap = if (button.width > 0) 10.dp.roundToPx() else 0
+        val pill = measurables.first { it.layoutId == "pill" }
+            .measure(androidx.compose.ui.unit.Constraints.fixedWidth((constraints.maxWidth - button.width - gap).coerceAtLeast(0)))
+        val h = maxOf((if (TabDockPrefs.labels) 64.dp else 56.dp).roundToPx(), button.height)
+        layout(constraints.maxWidth, h) {
+            // The capsule's right end travels to the button's centre line and under it.
+            val slide = ((button.width + gap) * fold.value.coerceIn(0f, 1f)).toInt()
+            if (pill.height > 0) pill.place(slide, (h - pill.height) / 2)
+            button.place(constraints.maxWidth - button.width, (h - button.height) / 2, 1f)
         }
     }
 }

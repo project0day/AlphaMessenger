@@ -95,7 +95,16 @@ fn replay(conn: &Connection, sql: &str) -> rusqlite::Result<()> {
     for (_, ddl) in &triggers {
         conn.execute_batch(ddl)?;
     }
+    place_messages(conn)?;
     rebuild_search(conn)
+}
+
+/// Dumps from before messages had a place carry none: they stand at their time.
+fn place_messages(conn: &Connection) -> rusqlite::Result<()> {
+    let has: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('messages') WHERE name = 'sort_at'", [], |r| r.get(0))?;
+    if has == 0 { return Ok(()); }
+    conn.execute_batch("UPDATE messages SET sort_at = created_at WHERE sort_at = '';")
 }
 
 /// Virtual tables and their shadow tables: data derived from other tables.

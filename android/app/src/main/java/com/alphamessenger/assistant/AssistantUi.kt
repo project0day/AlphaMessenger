@@ -348,12 +348,64 @@ class AnswerReveal {
     }
 }
 
-/** Where the answer's start is held: the row above it, and whether the list moves itself. */
+/**
+ * What the list keeps in view while the assistant answers: the start of the text (the row above
+ * it is [key]), or, once a tool makes something, the end of the chat, where that stands.
+ */
 class AnswerPin {
+    /** The list follows the answer; any scroll of the reader's ends it. */
+    var follow by mutableStateOf(false)
     var key: String? = null
     var ownScroll = false
     /** The newest message when the hold ended: already where it should be, not scrolled to. */
     var releasedFor: String? = null
+    /** The newest live row of something being made that was already brought into view. */
+    private var made: String? = null
+    private var toEnd = false
+
+    fun restart() {
+        key = null
+        made = null
+        toEnd = false
+        follow = true
+    }
+
+    /** True when the end of the chat is what is held, or a new made row is on its way in. */
+    fun holdsEnd(listState: androidx.compose.foundation.lazy.LazyListState, rows: List<MessageUi>): Boolean {
+        val newest = newestMade(rows)
+        if (newest != null && newest != made) return true
+        if (!toEnd) return false
+        key = null
+        listState.requestScrollToItem(0)
+        return true
+    }
+
+    /** Slides [row] in like any message that arrives; a reader up in the history is left there. */
+    suspend fun bringIn(row: String, listState: androidx.compose.foundation.lazy.LazyListState, atEnd: Boolean) {
+        if (row == made) return
+        if (!follow && !atEnd) { made = row; return }
+        follow = true
+        ownScroll = true
+        try {
+            com.alphamessenger.ui.chat.ScrollCoordinator.execute(listState, com.alphamessenger.ui.chat.ScrollIntent.Arrive)
+        } finally {
+            ownScroll = false
+            made = row
+            toEnd = true
+        }
+    }
+
+    companion object {
+        /** Live made rows always come first in [assistantRows]. */
+        fun newestMade(rows: List<MessageUi>): String? = rows.firstOrNull()?.id?.takeIf { liveGenOf(it) != null }
+    }
+}
+
+/** Brings each thing the assistant starts making into view. */
+@Composable
+fun MadeArrival(pin: AnswerPin, rows: List<MessageUi>, listState: androidx.compose.foundation.lazy.LazyListState, atEnd: Boolean) {
+    val row = AnswerPin.newestMade(rows)
+    androidx.compose.runtime.LaunchedEffect(row) { if (row != null) pin.bringIn(row, listState, atEnd) }
 }
 
 

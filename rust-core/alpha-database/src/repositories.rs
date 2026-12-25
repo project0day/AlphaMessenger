@@ -491,12 +491,13 @@ pub struct MessageRepo;
 impl MessageRepo {
     /// Insert a new message.
     pub fn insert(conn: &Connection, msg: &Message) -> Result<()> {
+        let sort_at = crate::place::place_of(conn, &msg.chat_id, &msg.sender_id, &msg.created_at, Utc::now())?;
         conn.execute(
             "INSERT INTO messages
              (id, chat_id, sender_id, msg_type, content, reply_to, media_ref,
               ttl_seconds, expires_at, created_at, edited_at, is_deleted,
-              expiry_policy, read_at, consumed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+              expiry_policy, read_at, consumed, sort_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 msg.id,
                 msg.chat_id,
@@ -513,6 +514,7 @@ impl MessageRepo {
                 msg.expiry_policy.as_ref().map(|p| p.as_str()),
                 msg.read_at,
                 msg.consumed,
+                sort_at,
             ],
         )?;
         Ok(())
@@ -536,7 +538,7 @@ impl MessageRepo {
                  WHERE chat_id = ?1 AND is_deleted = 0
                    AND msg_type NOT IN ('reaction', 'delete', 'edit', 'read_signal')
                    AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.id)
-                 ORDER BY created_at DESC LIMIT 1",
+                 ORDER BY sort_at DESC, id DESC LIMIT 1",
                 MESSAGE_COLUMNS
             ),
         )?;
@@ -570,7 +572,7 @@ impl MessageRepo {
                  WHERE chat_id = ?1 AND is_deleted = 0
                    AND msg_type NOT IN ('reaction', 'delete', 'edit', 'read_signal')
                    AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.id)
-                 ORDER BY created_at DESC LIMIT 200",
+                 ORDER BY sort_at DESC, id DESC LIMIT 200",
                 MESSAGE_COLUMNS
             ),
         )?;
@@ -590,10 +592,19 @@ impl MessageRepo {
     pub fn restamp_created_at(conn: &Connection, id: &str, ttl_secs: Option<i64>) -> Result<bool> {
         let now = Utc::now();
         // Receipts that touched it while waiting were not about it.
+        let chat: Option<(String, String)> = conn.query_row(
+            "SELECT chat_id, sender_id FROM messages WHERE id = ?1 OR id LIKE ?1 || '#al%' LIMIT 1",
+            params![id], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        let at = now.to_rfc3339();
+        let sort_at = match chat {
+            Some((chat_id, sender_id)) => crate::place::place_of(conn, &chat_id, &sender_id, &at, now)?,
+            None => return Ok(false),
+        };
         let changes = conn.execute(
-            "UPDATE messages SET created_at = ?1, read_at = NULL, delivered_at = NULL
+            "UPDATE messages SET created_at = ?1, sort_at = ?3, read_at = NULL, delivered_at = NULL
              WHERE id = ?2 OR id LIKE ?2 || '#al%'",
-            params![now.to_rfc3339(), id],
+            params![at, id, sort_at],
         )?;
         if let Some(ttl) = ttl_secs.filter(|t| *t > 0) {
             let exp = (now + chrono::Duration::seconds(ttl)).to_rfc3339();
@@ -611,7 +622,7 @@ impl MessageRepo {
         let at = chrono::DateTime::<Utc>::from_timestamp(not_before_unix, 0)
             .unwrap_or_else(Utc::now).to_rfc3339();
         let changes = conn.execute(
-            "UPDATE messages SET created_at = ?1, read_at = NULL, delivered_at = NULL
+            "UPDATE messages SET created_at = ?1, sort_at = ?1, read_at = NULL, delivered_at = NULL
              WHERE id = ?2 OR id LIKE ?2 || '#al%'",
             params![at, id],
         )?;
@@ -792,7 +803,7 @@ impl MessageRepo {
              WHERE chat_id = ?1 AND read_at IS NULL AND sender_id != 'self' AND is_deleted = 0
                AND msg_type NOT IN ('reaction', 'delete', 'edit', 'read_signal')
                AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.id)
-             ORDER BY created_at ASC LIMIT 1",
+             ORDER BY sort_at ASC, id ASC LIMIT 1",
             params![chat_id],
             |row| row.get(0),
         ).optional().map_err(Into::into)
@@ -810,7 +821,7 @@ impl MessageRepo {
                AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = m.id)
                AND (instr(COALESCE(m.content, ''), '@') > 0
                     OR EXISTS (SELECT 1 FROM messages t WHERE t.id = m.reply_to AND t.sender_id = 'self'))
-             ORDER BY m.created_at ASC",
+             ORDER BY m.sort_at ASC",
         )?;
         let rows = stmt.query_map(params![chat_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, bool>(2)?))
@@ -848,8 +859,8 @@ impl MessageRepo {
             "SELECT id FROM messages
              WHERE chat_id = ?1 AND read_at IS NULL AND sender_id != 'self' AND is_deleted = 0
                AND msg_type NOT IN ('reaction', 'delete', 'edit', 'read_signal')
-               AND (?2 IS NULL OR created_at <= (SELECT created_at FROM messages WHERE id = ?2))
-             ORDER BY created_at ASC",
+               AND (?2 IS NULL OR sort_at <= (SELECT sort_at FROM messages WHERE id = ?2))
+             ORDER BY sort_at ASC",
         )?;
         let rows = stmt.query_map(params![chat_id, through], |row| row.get::<_, String>(0))?;
         let mut ids = Vec::new();
@@ -870,7 +881,7 @@ impl MessageRepo {
                 "SELECT id, ttl_seconds FROM messages
                  WHERE chat_id = ?1 AND read_at IS NULL AND sender_id != 'self'
                    AND expiry_policy = 'after_read' AND ttl_seconds IS NOT NULL AND expires_at IS NULL
-                   AND (?2 IS NULL OR created_at <= (SELECT created_at FROM messages WHERE id = ?2))",
+                   AND (?2 IS NULL OR sort_at <= (SELECT sort_at FROM messages WHERE id = ?2))",
             )?;
             let rows = stmt.query_map(params![chat_id, through], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -881,7 +892,7 @@ impl MessageRepo {
             "UPDATE messages SET read_at = ?1
              WHERE chat_id = ?2 AND read_at IS NULL AND sender_id != 'self'
                AND (?3 IS NULL OR (msg_type != 'reaction'
-                    AND created_at <= (SELECT created_at FROM messages WHERE id = ?3)))",
+                    AND sort_at <= (SELECT sort_at FROM messages WHERE id = ?3)))",
             params![now, chat_id, through],
         )?;
         let start = chrono::Utc::now();
@@ -1017,7 +1028,7 @@ impl MessageRepo {
     /// first): the window a jump to it must load. None when it is not in the chat.
     pub fn rank_from_newest(conn: &Connection, chat_id: &str, message_id: &str) -> Result<Option<u32>> {
         let at: Option<String> = conn.query_row(
-            "SELECT created_at FROM messages WHERE id = ?1 AND chat_id = ?2 AND is_deleted = 0
+            "SELECT sort_at FROM messages WHERE id = ?1 AND chat_id = ?2 AND is_deleted = 0
              UNION ALL SELECT created_at FROM group_updates WHERE id = ?1 AND chat_id = ?2",
             params![message_id, chat_id],
             |r| r.get(0),
@@ -1025,7 +1036,7 @@ impl MessageRepo {
         let Some(at) = at else { return Ok(None) };
         let n: i64 = conn.query_row(
             "SELECT COUNT(*) FROM messages
-             WHERE chat_id = ?1 AND created_at > ?2
+             WHERE chat_id = ?1 AND sort_at > ?2
                AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.id)
                AND NOT (msg_type IN ('reaction', 'edit', 'delete') AND reply_to IS NOT NULL
                         AND EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.reply_to))",
@@ -1054,16 +1065,16 @@ impl MessageRepo {
         let mut stmt = conn.prepare(
             &format!(
                 "SELECT * FROM (
-                    SELECT {} FROM messages
+                    SELECT {}, sort_at FROM messages
                     WHERE chat_id = ?1
                       AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.id)
                       AND NOT (msg_type IN ('reaction', 'edit', 'delete') AND reply_to IS NOT NULL
                                AND EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.reply_to))
                     UNION ALL
-                    SELECT {} FROM group_updates WHERE chat_id = ?1
-                    ORDER BY created_at DESC, id DESC
+                    SELECT {}, created_at FROM group_updates WHERE chat_id = ?1
+                    ORDER BY sort_at DESC, id DESC
                     LIMIT ?2 OFFSET ?3
-                 ) ORDER BY created_at ASC, id ASC",
+                 ) ORDER BY sort_at ASC, id ASC",
                 MESSAGE_COLUMNS, GROUP_UPDATE_COLUMNS
             ),
         )?;
@@ -1083,29 +1094,35 @@ impl MessageRepo {
     /// first: the next page above what a reader has. A cursor, not an offset, so rows
     /// arriving or deleted meanwhile neither repeat nor open a gap.
     pub fn get_before(conn: &Connection, chat_id: &str, before_at: &str, before_id: &str, limit: u32) -> Result<Vec<Message>> {
-        Self::read_range(conn, chat_id, "(created_at < ?2 OR (created_at = ?2 AND id < ?3))", before_at, before_id, limit)
+        Self::read_range(conn, chat_id, "({at} < ?2 OR ({at} = ?2 AND id < ?3))", before_at, before_id, limit)
     }
 
     /// Every row of the chat at or after the cursor, oldest first: the range a reader
     /// already holds, read again whole after a change.
     pub fn get_since(conn: &Connection, chat_id: &str, since_at: &str, since_id: &str, limit: u32) -> Result<Vec<Message>> {
-        Self::read_range(conn, chat_id, "(created_at > ?2 OR (created_at = ?2 AND id >= ?3))", since_at, since_id, limit)
+        Self::read_range(conn, chat_id, "({at} > ?2 OR ({at} = ?2 AND id >= ?3))", since_at, since_id, limit)
     }
 
     fn read_range(conn: &Connection, chat_id: &str, cursor: &str, at: &str, id: &str, limit: u32) -> Result<Vec<Message>> {
+        // The cursor row's place; its time stands in for a row deleted meanwhile.
+        let place: Option<String> = conn
+            .query_row("SELECT sort_at FROM messages WHERE id = ?1 AND chat_id = ?2", params![id, chat_id], |r| r.get(0))
+            .optional()?;
+        let at = place.as_deref().unwrap_or(at);
         let mut stmt = conn.prepare(&format!(
             "SELECT * FROM (
-                SELECT {cols} FROM messages
+                SELECT {cols}, sort_at FROM messages
                 WHERE chat_id = ?1 AND {cursor}
                   AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.id)
                   AND NOT (msg_type IN ('reaction', 'edit', 'delete') AND reply_to IS NOT NULL
                            AND EXISTS (SELECT 1 FROM comments c WHERE c.message_id = messages.reply_to))
                 UNION ALL
-                SELECT {updates} FROM group_updates WHERE chat_id = ?1 AND {cursor}
-                ORDER BY created_at DESC, id DESC
+                SELECT {updates}, created_at FROM group_updates WHERE chat_id = ?1 AND {update_cursor}
+                ORDER BY sort_at DESC, id DESC
                 LIMIT ?4
-             ) ORDER BY created_at ASC, id ASC",
-            cols = MESSAGE_COLUMNS, updates = GROUP_UPDATE_COLUMNS, cursor = cursor,
+             ) ORDER BY sort_at ASC, id ASC",
+            cols = MESSAGE_COLUMNS, updates = GROUP_UPDATE_COLUMNS,
+            cursor = cursor.replace("{at}", "sort_at"), update_cursor = cursor.replace("{at}", "created_at"),
         ))?;
         let rows = stmt.query_map(params![chat_id, at, id, limit], read_message_row)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -1165,14 +1182,14 @@ impl MessageRepo {
         let mut stmt = conn.prepare(
             &format!(
                 "SELECT * FROM (
-                    SELECT {} FROM messages
+                    SELECT {}, sort_at FROM messages
                     WHERE chat_id = ?1
                       AND (id IN (SELECT message_id FROM comments WHERE chat_id = ?1 AND post_id = ?2)
                            OR (msg_type IN ('reaction', 'edit', 'delete')
                                AND reply_to IN (SELECT message_id FROM comments WHERE chat_id = ?1 AND post_id = ?2)))
-                    ORDER BY created_at DESC
+                    ORDER BY sort_at DESC, id DESC
                     LIMIT ?3 OFFSET ?4
-                 ) ORDER BY created_at ASC",
+                 ) ORDER BY sort_at ASC, id ASC",
                 MESSAGE_COLUMNS
             ),
         )?;
@@ -1906,16 +1923,12 @@ impl MlsStorageRepo {
     /// small (few KB per group) and avoid a tricky incremental diff.
     pub fn save_snapshot(conn: &Connection, snapshot: &[(Vec<u8>, Vec<u8>)]) -> Result<()> {
         let tx = conn.unchecked_transaction()?;
-        // Incremental UPSERT instead of DELETE ALL + re-INSERT: the wipe
-        // rewrote every entry on every persist — O(total) per call. With
-        // several groups the MLS storage grows to hundreds of KB, and this
-        // runs on every send/add/receive, blocking the DB connection and
-        // freezing the UI. INSERT OR REPLACE is O(changed) — only modified
-        // keys are written.
+        // Runs on every send and receive with the connection held: entries that
+        // did not change (nearly all of them) must not be written again.
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO mls_storage_v1 (k, v) VALUES (?1, ?2)
-                 ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                 ON CONFLICT(k) DO UPDATE SET v = excluded.v WHERE v IS NOT excluded.v",
             )?;
             for (k, v) in snapshot {
                 stmt.execute(params![k, v])?;

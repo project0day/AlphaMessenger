@@ -20,6 +20,7 @@
 pub mod backup_sql;
 pub mod error;
 pub mod group_roles;
+pub mod place;
 pub mod policy;
 pub mod comments;
 pub mod whispers;

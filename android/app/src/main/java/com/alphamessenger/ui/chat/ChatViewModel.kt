@@ -47,6 +47,8 @@ data class AttachmentRejectionUi(
 data class ChatState(
     val messages: List<MessageUi> = emptyList(),
     val inputText: String = "",
+    /** Sent, but its bubble is not in the list yet: the field lets go of it in the very update that brings the bubble. */
+    val leavingText: String? = null,
     /** Link preview shown above the composer while typing (null = none / failed). */
     val composerPreview: LinkPreviewData? = null,
     val composerPreviewUrl: String? = null,
@@ -335,7 +337,7 @@ class ChatViewModel @Inject constructor(
     /** Saved Messages: show only the messages under [emoji] (null = all), read from the whole history. */
     fun showTag(emoji: String?) {
         tagEmoji = emoji
-        _uiState.value = _uiState.value.copy(taggedMessages = null)
+        _uiState.update { ui -> ui.copy(taggedMessages = null) }
         refreshTags()
     }
 
@@ -354,7 +356,7 @@ class ChatViewModel @Inject constructor(
                     .withRunFlags().groupAlbums()
             }
             if (chatId != currentChatId || emoji != tagEmoji) return@launch
-            _uiState.value = _uiState.value.copy(savedTags = tags, taggedMessages = tagged)
+            _uiState.update { ui -> ui.copy(savedTags = tags, taggedMessages = tagged) }
         }
     }
 
@@ -389,7 +391,7 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             sendQueue.problems.collect { problem ->
                 if (problem.chatId == currentChatId) {
-                    _uiState.value = _uiState.value.copy(error = problem.text)
+                    _uiState.update { ui -> ui.copy(error = problem.text) }
                 }
             }
         }
@@ -425,7 +427,15 @@ class ChatViewModel @Inject constructor(
                 callLog = e,
             )
         }
-        return (bubbles + callRows).sortedBy { epochOf(it.timestamp) }
+        // The core's order of messages stays: each call goes after the last one before it.
+        val before = callRows.groupBy { call ->
+            val at = epochOf(call.timestamp)
+            bubbles.indexOfLast { epochOf(it.timestamp) <= at }
+        }
+        return buildList(bubbles.size + callRows.size) {
+            addAll(before[-1].orEmpty())
+            bubbles.forEachIndexed { i, m -> add(m); addAll(before[i].orEmpty()) }
+        }
     }
 
     // Live mic samples for the recording equalizer — a hot stream, NOT part of
@@ -554,7 +564,7 @@ class ChatViewModel @Inject constructor(
                     reloadNow(reread = false)
                 } else if (!hasOlder) {
                     // The start is reached: the list gains its header.
-                    _uiState.value = _uiState.value.copy(historyComplete = true)
+                    _uiState.update { ui -> ui.copy(historyComplete = true) }
                 }
             } finally {
                 loadingOlder = false
@@ -626,9 +636,7 @@ class ChatViewModel @Inject constructor(
 
     /** reloadMessages without the burst coalescing — awaited by paging. */
     private suspend fun reloadNow(reread: Boolean = true) {
-        reloadMessages(coalesce = false, reread = reread)
-        // An incoming message may replace this reload; wait for the one that ran last.
-        while (true) { val j = reloadJob ?: break; j.join(); if (j === reloadJob) break }
+        reloadMessages(coalesce = false, reread = reread)?.join()
     }
     private var recorder: MediaRecorder? = null
     private var recordingFile: File? = null
@@ -651,7 +659,7 @@ class ChatViewModel @Inject constructor(
         savedStateHandle.get<String>("chatId")?.let { seedId ->
             ChatOpenHandoff.take(seedId)?.let { p ->
                 val secret = p.secretOrigin.isNotEmpty()
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     chatInfo = p.chatInfo,
                     isGroup = p.chatInfo.chatType == "group",
                     peerDisplayName = p.peerDisplayName,
@@ -659,12 +667,12 @@ class ChatViewModel @Inject constructor(
                     // A secret chat opens as one: its header, its composer and no calls
                     // from the first frame, as loadMessages will confirm.
                     secretOrigin = p.secretOrigin,
-                    secretState = if (secret) p.secretState else _uiState.value.secretState,
+                    secretState = if (secret) p.secretState else ui.secretState,
                     secretWaiting = secret && p.secretState != "active",
-                    groupProtect = secret || _uiState.value.groupProtect,
-                    peerCanCall = !secret && _uiState.value.peerCanCall,
-                    peerCanVideo = !secret && _uiState.value.peerCanVideo,
-                )
+                    groupProtect = secret || ui.groupProtect,
+                    peerCanCall = !secret && ui.peerCanCall,
+                    peerCanVideo = !secret && ui.peerCanVideo,
+                ) }
             }
  // standard: paint the LAST DISPLAYED history INSTANTLY from
             // the snapshot cache on frame 1 — with isLoading = true while Rust re-reads
@@ -673,19 +681,19 @@ class ChatViewModel @Inject constructor(
             // "bubbles drawing in" after open. First-ever open of a chat has no snapshot
             // → seed stays empty (unavoidable), every re-open is instant.
             ConversationSnapshotCache.get(seedId)?.takeIf { thread == null }?.let { snapshot ->
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     messages = snapshot.messages,
                     peerProfiles = snapshot.peerProfiles,
                     whispers = snapshot.whispers,
                     isLoading = true,
-                )
+                ) }
             }
             // The chat's row from the core (my role, members, channel settings): the
             // first frame has the real header and composer, never a stranger's defaults.
             repository.chatInfoNow(seedId)?.takeIf { thread == null }?.let { info ->
                 val group = info.chatType == "group"
                 val role = info.myRole
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     chatInfo = info,
                     isGroup = group,
                     memberCount = info.memberCount.toInt(),
@@ -695,19 +703,19 @@ class ChatViewModel @Inject constructor(
                     isMuted = info.mutedUntil > (System.currentTimeMillis() / 1000L).toULong(),
                     channel = if (group) com.alphamessenger.ui.channel.ChannelCfg.parse(info.channelSettings).takeIf { it.on } else null,
                     chromeKnown = true,
-                )
+                ) }
             }
             // Opened without the list's hand-off (a notification tap): a direct chat's row carries the
             // core's key placeholder as its name, so the peer's name is taken from the list's header cache.
             if (thread == null && !_uiState.value.isGroup && _uiState.value.peerDisplayName.isBlank()) {
                 com.alphamessenger.ui.contacts.ContactInfoCache.header(seedId)?.takeIf { it.first.isNotBlank() }?.let { (name, avatar) ->
-                    _uiState.value = _uiState.value.copy(peerDisplayName = name, peerAvatarPath = avatar)
+                    _uiState.update { ui -> ui.copy(peerDisplayName = name, peerAvatarPath = avatar) }
                 }
             }
             // A discussion opened from the feed shows its post on the first frame.
             thread?.let { t ->
                 com.alphamessenger.ui.channel.DiscussionHandoff.take(t)?.let { post ->
-                    _uiState.value = _uiState.value.copy(discussion = com.alphamessenger.ui.channel.Discussion(postId = t, post = post))
+                    _uiState.update { ui -> ui.copy(discussion = com.alphamessenger.ui.channel.Discussion(postId = t, post = post)) }
                 }
                 // Who may write changes with time (a restriction ends, slow mode
                 // counts down): the core is asked again every second.
@@ -720,7 +728,7 @@ class ChatViewModel @Inject constructor(
                         val voice = repository.writeStatus(currentChatId, d.postId, "voice")
                         val now = _uiState.value.discussion
                         if (now != null && (st != now.status || voice != now.voice)) {
-                            _uiState.value = _uiState.value.copy(discussion = now.copy(status = st, voice = voice))
+                            _uiState.update { ui -> ui.copy(discussion = now.copy(status = st, voice = voice)) }
                         }
                     }
                 }
@@ -731,7 +739,7 @@ class ChatViewModel @Inject constructor(
             try {
                 val npub = repository.ownNpub()
                 if (_uiState.value.ownId.isBlank())
-                    _uiState.value = _uiState.value.copy(ownId = npub)
+                    _uiState.update { ui -> ui.copy(ownId = npub) }
             } catch (_: Exception) {
                 // ownId stays empty
             }
@@ -748,16 +756,42 @@ class ChatViewModel @Inject constructor(
     /** The freshest status we know for each own message: from the DB read, from
      *  what is already shown, or from an event that came first. Never lower —
      *  a reload that read the DB a moment too early must not turn ✓ back into 🕓. */
-    private fun List<MessageUi>.withKnownStatus(): List<MessageUi> {
-        val shown = _uiState.value.messages.associateBy({ it.id }, { it.status })
+    private fun List<MessageUi>.withKnownStatus(onScreen: List<MessageUi>): List<MessageUi> {
+        val shown = onScreen.associateBy({ it.id }, { it.status })
         if (shown.isEmpty() && earlyStatus.isEmpty()) return this
         return map { m ->
             if (!m.isOutgoing) return@map m
             var best = m.status
             shown[m.id]?.let { if (it.ordinal > best.ordinal) best = it }
-            earlyStatus.remove(m.id)?.let { if (it.ordinal > best.ordinal) best = it }
+            earlyStatus[m.id]?.let { if (it.ordinal > best.ordinal) best = it }
             if (best != m.status) m.copy(status = best) else m
         }
+    }
+
+    /** [status] reached our message [id]: never lowered (a late "sent" does not undo ✓✓). */
+    private fun List<MessageUi>.marked(id: String, status: MessageStatus): List<MessageUi> {
+        val msg = firstOrNull { it.id == id } ?: return this
+        // Receipts are batched: "read" covers our earlier messages too.
+        val upTo = if (status == MessageStatus.READ) sentAt(msg) else null
+        return map { m ->
+            when {
+                m.status.ordinal >= status.ordinal -> m
+                m.id == id -> m.copy(status = status)
+                upTo == null || !m.isOutgoing -> m
+                else -> if (sentAt(m)?.isAfter(upTo) == false) m.copy(status = status) else m
+            }
+        }
+    }
+
+    private fun sentAt(m: MessageUi): java.time.Instant? =
+        runCatching { java.time.OffsetDateTime.parse(m.timestamp).toInstant() }.getOrNull()
+
+    /** Statuses kept for messages that are on screen now are applied and let go. */
+    private fun settleEarlyStatus() {
+        if (earlyStatus.isEmpty()) return
+        _uiState.update { ui -> ui.copy(messages = ui.messages.withKnownStatus(ui.messages)) }
+        val here = _uiState.value.messages.mapTo(HashSet()) { it.id }
+        earlyStatus.keys.removeAll(here)
     }
     /** When this screen last took its list from the DB: a stale copy must not overwrite a newer snapshot. */
     private var listStamp = 0L
@@ -977,8 +1011,6 @@ class ChatViewModel @Inject constructor(
                     "sending" -> transfers.onUploadResumed(messageId)
                     else -> Unit
                 }
-                val current = _uiState.value.messages.toMutableList()
-                val idx = current.indexOfFirst { it.id == messageId }
                 val mapped = when (status) {
                     "sending" -> MessageStatus.SENDING
                     "sent" -> MessageStatus.SENT
@@ -986,37 +1018,18 @@ class ChatViewModel @Inject constructor(
                     "read" -> MessageStatus.READ
                     else -> null
                 }
-                if (idx < 0 && mapped != null) {
+                if (mapped == null) return@collect
+                if (_uiState.value.messages.none { it.id == messageId }) {
                     // Not on screen yet: keep it for the reload that brings it in.
-                    earlyStatus.merge(messageId, mapped) { a, b -> if (b.ordinal > a.ordinal) b else a }
                     if (earlyStatus.size > 256) earlyStatus.clear()
+                    earlyStatus.merge(messageId, mapped) { a, b -> if (b.ordinal > a.ordinal) b else a }
+                    // The list may have been replaced in between.
+                    if (_uiState.value.messages.any { it.id == messageId }) settleEarlyStatus()
+                    // Our own text is stored, its encryption still to come.
+                    else if (status == "sending") reloadMessages(coalesce = false)
+                    return@collect
                 }
-                if (idx >= 0) {
-                    val msg = current[idx]
-                    // Monotonic: only upgrade, never downgrade.
-                    // SENDING(0) < SENT(1) < DELIVERED(2) < READ(3)
-                    // This prevents a late "sent" callback from reverting
-                    // an already-DELIVERED status back to SENT.
-                    val newStatus = if (mapped != null && mapped.ordinal > msg.status.ordinal) {
-                        mapped
-                    } else {
-                        msg.status
-                    }
-                    current[idx] = msg.copy(status = newStatus)
-                    // Receipts are batched: "read" covers our earlier messages too.
-                    if (mapped == MessageStatus.READ) {
-                        val upTo = runCatching { java.time.OffsetDateTime.parse(msg.timestamp).toInstant() }.getOrNull()
-                        if (upTo != null) {
-                            for (i in current.indices) {
-                                val m = current[i]
-                                if (!m.isOutgoing || m.status.ordinal >= MessageStatus.READ.ordinal) continue
-                                val t = runCatching { java.time.OffsetDateTime.parse(m.timestamp).toInstant() }.getOrNull() ?: continue
-                                if (!t.isAfter(upTo)) current[i] = m.copy(status = MessageStatus.READ)
-                            }
-                        }
-                    }
-                    _uiState.value = _uiState.value.copy(messages = current)
-                }
+                _uiState.update { ui -> ui.copy(messages = ui.messages.marked(messageId, mapped)) }
             }
         }
         syncJob = viewModelScope.launch {
@@ -1040,11 +1053,11 @@ class ChatViewModel @Inject constructor(
                     // Pins, allowed reactions and our rights change only with the
                     // chat's metadata — read them here, not on every reload.
                     refreshChatSettings(id)
-                    val st = _uiState.value
-                    _uiState.value = withSecretState(st, id, st.isGroup, runCatching { repository.chatMemberCount(id) }.getOrDefault(st.memberCount))
+                    val secret = _uiState.value.let { secretState(id, it.isGroup, it.chatTimerSeconds) }
+                    _uiState.update(secret)
                     // Name / photo / description changed: the header reads chatInfo.
                     runCatching { repository.listChats(includeRequests = true).find { it.id == id } }.getOrNull()?.let { info ->
-                        _uiState.value = _uiState.value.copy(chatInfo = info)
+                        _uiState.update { ui -> ui.copy(chatInfo = info) }
                     }
                     reloadMessages()
                 }
@@ -1089,7 +1102,7 @@ class ChatViewModel @Inject constructor(
                 val txt = runCatching { repository.presenceCustomStatus(hex) }.getOrDefault("")
                 val seen = runCatching { repository.presenceLastSeen(hex) }.getOrDefault(0L)
                 if (chatId == currentChatId) {
-                    _uiState.value = _uiState.value.copy(peerStatus = st, peerStatusText = txt, peerLastSeen = seen)
+                    _uiState.update { ui -> ui.copy(peerStatus = st, peerStatusText = txt, peerLastSeen = seen) }
                 }
             }
             read()
@@ -1114,7 +1127,7 @@ class ChatViewModel @Inject constructor(
                     PeerActivity(p.state, name)
                 } else null
                 if (activity != _uiState.value.peerActivity) {
-                    _uiState.value = _uiState.value.copy(peerActivity = activity)
+                    _uiState.update { ui -> ui.copy(peerActivity = activity) }
                 }
             }
         }
@@ -1148,7 +1161,7 @@ class ChatViewModel @Inject constructor(
             // First render depends on EXACTLY two inputs: messages + ownId. The draft
             // is composer state (secondary) — it is restored AFTER the list is painted,
             // off the history critical path (see below), so it never delays the bubbles.
-            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+            _uiState.update { ui -> ui.copy(isLoading = true, error = null) }
             try {
                 // Resolve the two IO-backed snapshot inputs BEFORE the DB read, so the
                 // getMessages → fold → EARLY-emit segment contains NO suspension other
@@ -1158,7 +1171,7 @@ class ChatViewModel @Inject constructor(
                 //    here also kills the wrong-side flash from an empty-ownId race.
                 //  • pendingSendIds — marks the "sending" ring; part of the first render.
                 val ownId = _uiState.value.ownId.ifBlank {
-                    repository.ownNpub().also { _uiState.value = _uiState.value.copy(ownId = it) }
+                    repository.ownNpub().also { _uiState.update { ui -> ui.copy(ownId = it) } }
                 }
                 val pendingIds = repository.pendingSendIds()
                 repository.refreshHeld()
@@ -1186,33 +1199,38 @@ class ChatViewModel @Inject constructor(
                 // Read when the row was tapped (ChatOpenPrefetch): the same first page.
                 val prefetched = if (switchingChat && thread == null && openAt == null && windowSize == PAGE)
                     ChatOpenPrefetch.take(chatId) else null
-                val messages = prefetched?.also { holdRows(chatId, it, windowSize) } ?: fetchWindow(chatId)
-                val uiMessages = messages.foldToBubbles(ownId, messageLabels).markWhispers(repository.whisperIds(chatId), strings.get(R.string.whisper_title)).let { mergeCallLog(it) }.withRunFlags().groupAlbums().applyPendingSending(pendingIds)
-                seedPendingUploads(uiMessages, pendingIds)
+                val uiMessages = listLock.withLock {
+                    val messages = prefetched?.also { holdRows(chatId, it, windowSize) } ?: fetchWindow(chatId)
+                    val built = messages.foldToBubbles(ownId, messageLabels).markWhispers(repository.whisperIds(chatId), strings.get(R.string.whisper_title)).let { mergeCallLog(it) }.withRunFlags().groupAlbums().applyPendingSending(pendingIds)
+                    seedPendingUploads(built, pendingIds)
 
-                // EARLY EMIT: the local history is READY here — show it NOW, before ANY
-                // transfer-engine bookkeeping or metadata lookups. Uses the chatInfo/
-                // isGroup/peer already seeded from ChatOpenHandoff. The metadata (members,
-                // profiles, block/write state) refines in the FINAL emit below WITHOUT
-                // rebuilding the list (identical ids → LazyColumn keeps its items).
-                // Whispers come with the list, in the same frame: drawn without them for one
-                // frame, a whisper shows its content as an ordinary bubble.
-                // The header this state already holds for this very chat (seeded in init), never another chat's.
-                val known = _uiState.value.takeIf { it.chatInfo?.id == chatId }
-                // Cold start from a notification: nothing named the peer yet, so the name comes with the list.
-                val earlyPeer = if (thread == null && known?.peerDisplayName.isNullOrBlank() &&
-                    repository.chatInfoNow(chatId)?.chatType != "group"
-                ) runCatching {
-                    repository.resolvePeerSenderId(chatId, ownId).takeIf { it.isNotBlank() }?.let { repository.getPeerProfile(it) }
-                }.getOrNull()?.takeIf { it.displayName.isNotBlank() } else null
-                _uiState.value = _uiState.value.copy(
-                    peerDisplayName = earlyPeer?.displayName ?: known?.peerDisplayName.orEmpty(),
-                    peerAvatarPath = earlyPeer?.avatarPath ?: known?.peerAvatarPath.orEmpty(),
-                    messages = uiMessages, whispers = repository.whispers(chatId), isLoading = false, historyFresh = true,
-                    historyComplete = !hasOlder,
-                    postQuantum = thread == null && repository.isPostQuantum(chatId),
-                )
-                listStamp = ConversationSnapshotCache.stamp()
+                    // EARLY EMIT: the local history is READY here — show it NOW, before ANY
+                    // transfer-engine bookkeeping or metadata lookups. Uses the chatInfo/
+                    // isGroup/peer already seeded from ChatOpenHandoff. The metadata (members,
+                    // profiles, block/write state) refines in the FINAL emit below WITHOUT
+                    // rebuilding the list (identical ids → LazyColumn keeps its items).
+                    // Whispers come with the list, in the same frame: drawn without them for one
+                    // frame, a whisper shows its content as an ordinary bubble.
+                    // The header this state already holds for this very chat (seeded in init), never another chat's.
+                    val known = _uiState.value.takeIf { it.chatInfo?.id == chatId }
+                    // Cold start from a notification: nothing named the peer yet, so the name comes with the list.
+                    val earlyPeer = if (thread == null && known?.peerDisplayName.isNullOrBlank() &&
+                        repository.chatInfoNow(chatId)?.chatType != "group"
+                    ) runCatching {
+                        repository.resolvePeerSenderId(chatId, ownId).takeIf { it.isNotBlank() }?.let { repository.getPeerProfile(it) }
+                    }.getOrNull()?.takeIf { it.displayName.isNotBlank() } else null
+                    val whispers = repository.whispers(chatId)
+                    val postQuantum = thread == null && repository.isPostQuantum(chatId)
+                    _uiState.update { ui -> ui.copy(
+                        peerDisplayName = earlyPeer?.displayName ?: known?.peerDisplayName.orEmpty(),
+                        peerAvatarPath = earlyPeer?.avatarPath ?: known?.peerAvatarPath.orEmpty(),
+                        messages = built, whispers = whispers, isLoading = false, historyFresh = true,
+                        historyComplete = !hasOlder,
+                        postQuantum = postQuantum,
+                    ) }
+                    listStamp = ConversationSnapshotCache.stamp()
+                    built
+                }
                 // An old leaf in a 1:1 is re-signed when it is our turn, else the keys get their upkeep (the core decides).
                 if (switchingChat && thread == null) viewModelScope.launch(Dispatchers.IO) {
                     if (!repository.refreshLeafBinding(chatId)) repository.maintainChatKeys(chatId)
@@ -1224,7 +1242,7 @@ class ChatViewModel @Inject constructor(
                 viewModelScope.launch(Dispatchers.IO) {
                     val draft = if (thread != null) "" else runCatching { repository.getDraft(chatId) }.getOrDefault("")
                     if (draft.isNotEmpty() && _uiState.value.inputText.isEmpty())
-                        _uiState.value = _uiState.value.copy(inputText = draft)
+                        _uiState.update { ui -> ui.copy(inputText = draft) }
                 }
 
                 // Transfer-engine side effects — OFF the display critical path. Registering
@@ -1309,7 +1327,20 @@ class ChatViewModel @Inject constructor(
                 val discussion = channelCfg?.let { discussionOf(chatId, ownId, it) }
                 val threads = if (thread == null && channelCfg != null) threadSummaries(chatId) else emptyMap()
                 val voices = voicesFor(chatId, isGroup, channelCfg != null)
-                _uiState.value = _uiState.value.copy(
+                val bases = visibleMessages.map { it.id.substringBefore("#al") }.distinct().takeLast(500)
+                val views = if (channelCfg != null && thread == null) repository.channelViews(chatId, bases) else emptyMap()
+                val forwards = if (channelCfg != null && thread == null) repository.channelForwards(chatId, bases) else emptyMap()
+                val timer = if (thread != null) 0 else effectiveChatTimer(chatId, uiMessages)
+                val noStore = repository.chatNoStore(chatId)
+                val shownProfiles = voiced(profiles + commenterProfiles(threads, profiles, ownId), voices, chatInfo)
+                val adminSenders = if (channelCfg != null) adminSendersOf(chatId) else emptySet()
+                val notices = !isGroup || repository.groupNotices(chatId)
+                val calls = if (isGroup) repository.channelCfg(chatId) else null
+                val request = repository.isChatRequest(chatId)
+                val ban = if (isGroup) repository.chatBan(chatId) else null
+                val rights = if (isGroup || peerId.isBlank()) null else repository.peerCallRights(peerId)
+                val secret = secretState(chatId, isGroup, timer)
+                _uiState.update { ui -> ui.copy(
                     isOwner = amOwner,
                     groupProtect = groupProtect || (discussion != null && channelCfg.protect),
                     discussion = discussion,
@@ -1318,9 +1349,10 @@ class ChatViewModel @Inject constructor(
                     pinnedIds = pinnedIds,
                     canPin = canPin,
                     channel = if (thread != null) null else channelCfg,
-                    channelViews = if (channelCfg != null && thread == null) repository.channelViews(chatId, visibleMessages.map { it.id.substringBefore("#al") }.distinct().takeLast(500)) else emptyMap(),
-                    channelForwards = if (channelCfg != null && thread == null) repository.channelForwards(chatId, visibleMessages.map { it.id.substringBefore("#al") }.distinct().takeLast(500)) else emptyMap(),
-                    messages = visibleMessages,
+                    channelViews = views,
+                    channelForwards = forwards,
+                    // A message may have come in since the list was first shown.
+                    messages = ui.messages.hideBlockedIncoming(peerBlocked, blockedAtSec),
                     isLoading = false,
                     chatInfo = chatInfo,
                     isGroup = isGroup,
@@ -1333,8 +1365,8 @@ class ChatViewModel @Inject constructor(
                     peerBlocked = peerBlocked,
                     isMuted = (chatInfo?.mutedUntil ?: 0u) > (System.currentTimeMillis() / 1000L).toULong(),
                     // Comments do not disappear by the channel's timer.
-                    chatTimerSeconds = if (thread != null) 0 else effectiveChatTimer(chatId, uiMessages),
-                    noStore = repository.chatNoStore(chatId),
+                    chatTimerSeconds = if (thread != null) 0 else timer,
+                    noStore = noStore,
                     // Keep the staged "Forwarded" preview alive: only a FRESH staged
                     // batch (or a genuine chat switch) may change it. A re-fire of
                     // loadMessages for the SAME chat (rotation, re-entry) must NOT wipe
@@ -1342,43 +1374,41 @@ class ChatViewModel @Inject constructor(
                     pendingForward = when {
                         staged.isNotEmpty() -> staged
                         switchingChat -> emptyList()
-                        else -> _uiState.value.pendingForward
+                        else -> ui.pendingForward
                     },
                     // A member row without a name never replaces the profile name already shown.
-                    peerDisplayName = peerName.ifBlank { earlyPeer?.displayName ?: known?.peerDisplayName.orEmpty() },
-                    peerAvatarPath = peerAvatar.ifBlank { earlyPeer?.avatarPath ?: known?.peerAvatarPath.orEmpty() },
-                    peerProfiles = voiced(profiles + commenterProfiles(threads, profiles, ownId), voices, chatInfo),
+                    peerDisplayName = peerName.ifBlank { ui.peerDisplayName },
+                    peerAvatarPath = peerAvatar.ifBlank { ui.peerAvatarPath },
+                    peerProfiles = ui.peerProfiles + shownProfiles,
                     channelVoices = voices,
-                    adminSenders = if (channelCfg != null) adminSendersOf(chatId) else emptySet(),
-                    showNotices = !isGroup || repository.groupNotices(chatId),
-                    groupCalls = !isGroup || repository.channelCfg(chatId).calls,
-                    groupVideoCalls = !isGroup || repository.channelCfg(chatId).let { it.calls && it.videoCalls },
-                    whispers = repository.whispers(chatId),
+                    adminSenders = adminSenders,
+                    showNotices = notices,
+                    groupCalls = calls == null || calls.calls,
+                    groupVideoCalls = calls == null || (calls.calls && calls.videoCalls),
                     writeRestricted = writeRestricted && thread == null,
                     chatClosedUntilMe = if (thread != null) 0L else closedForMe,
                     removedFromGroup = removed,
                     mutedUntilMe = if (thread != null) 0L else mutedUntil,
-                    isRequest = repository.isChatRequest(chatId),
-                    ban = if (isGroup) repository.chatBan(chatId) else null,
-                ).let { st ->
-                    if (isGroup || peerId.isBlank()) st else repository.peerCallRights(peerId)
-                        .let { (voice, video) -> st.copy(peerCanCall = voice, peerCanVideo = video) }
-                }.let { st -> withSecretState(st, chatId, isGroup, memberCount) }
+                    isRequest = request,
+                    ban = ban,
+                    peerCanCall = rights?.first ?: ui.peerCanCall,
+                    peerCanVideo = rights?.second ?: ui.peerCanVideo,
+                ).let(secret) }
                 startExpirySweep()
                 if (thread == null) preloadInfoPage(chatId, isGroup, ownId)
                 // The prefetched page was read before this screen listened for new
                 // messages: one fresh read picks up anything that came in between.
                 if (prefetched != null) reloadMessages(coalesce = false)
             } catch (e: MessengerException) {
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     isLoading = false,
                     error = strings.get(R.string.chat_error_load, e.message ?: "")
-                )
+                ) }
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     isLoading = false,
                     error = strings.get(R.string.error_with_reason, e.message ?: "")
-                )
+                ) }
             }
         }
     }
@@ -1596,10 +1626,10 @@ class ChatViewModel @Inject constructor(
             } else {
                 runCatching { repository.addContactByNpub(npub).id }.onFailure { e ->
                     val noKeys = e.message?.contains("no KeyPackage available", ignoreCase = true) == true
-                    _uiState.value = _uiState.value.copy(
+                    _uiState.update { ui -> ui.copy(
                         error = if (noKeys) strings.get(R.string.contact_add_no_shared_relay)
                             else strings.get(R.string.contact_add_failed, e.message.orEmpty().take(300)),
-                    )
+                    ) }
                 }.getOrNull()
             } ?: return@launch
             kotlinx.coroutines.withContext(Dispatchers.Main) { onReady(target) }
@@ -1986,7 +2016,7 @@ class ChatViewModel @Inject constructor(
         val target = currentChatId
         val text = comment.trim()
         // Clear the preview + input immediately for a snappy UX.
-        _uiState.value = _uiState.value.copy(pendingForward = emptyList(), inputText = "")
+        _uiState.update { ui -> ui.copy(pendingForward = emptyList(), inputText = "") }
         // The comment was persisted as a draft while typing (setDraftAsync), so
         // clearing only the in-memory inputText would keep the chat list showing
         // "Draft" and re-entering would restore the already-sent text. Clear the
@@ -2013,7 +2043,7 @@ class ChatViewModel @Inject constructor(
 
     /** Cancel a staged forward (✕ on the preview). */
     fun cancelForward() {
-        _uiState.value = _uiState.value.copy(pendingForward = emptyList())
+        _uiState.update { ui -> ui.copy(pendingForward = emptyList()) }
     }
 
     /** Multi-recipient forward (new picker): send the selected messages to EVERY chosen
@@ -2049,16 +2079,16 @@ class ChatViewModel @Inject constructor(
                     AlphaCoreRepository.JoinOutcome.Sent ->
                         onResult(strings.get(if (byRequest) R.string.join_request_sent_owner else R.string.join_joining))
                     AlphaCoreRepository.JoinOutcome.LinkInvalid ->
-                        _uiState.value = _uiState.value.copy(
+                        _uiState.update { ui -> ui.copy(
                             joinDialog = strings.get(R.string.join_expired_title) to
                                 strings.get(R.string.join_expired_text),
-                        )
+                        ) }
                     // E.g. the owner tapping their own link.
                     AlphaCoreRepository.JoinOutcome.AlreadyMember ->
-                        _uiState.value = _uiState.value.copy(
+                        _uiState.update { ui -> ui.copy(
                             joinDialog = strings.get(R.string.join_already_title) to
                                 strings.get(R.string.join_already_text),
-                        )
+                        ) }
                     is AlphaCoreRepository.JoinOutcome.Failed ->
                         onResult(strings.get(R.string.error_failed_reason, outcome.reason))
                 }
@@ -2067,7 +2097,7 @@ class ChatViewModel @Inject constructor(
     }
 
     fun dismissJoinDialog() {
-        _uiState.value = _uiState.value.copy(joinDialog = null)
+        _uiState.update { ui -> ui.copy(joinDialog = null) }
     }
 
     /** Forward selected messages into Saved Messages. */
@@ -2081,90 +2111,155 @@ class ChatViewModel @Inject constructor(
     /** Bulk delete selected messages. */
     fun deleteMessages(messageIds: List<String>) = deleteForEveryone(messageIds)
 
-    private var reloadJob: Job? = null
     /** Re-reads asked for and done: a page-in that replaces a pending reload still re-reads. */
     private val rereadAsked = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile private var rereadDone = 0L
 
+    /** Who builds the list from the core does it alone, from the read to the screen:
+     *  an older read can never replace a newer one. */
+    private val listLock = kotlinx.coroutines.sync.Mutex()
+    /** A reload that has not begun reading yet: it will see every change made until then. */
+    private var waitingReload: Job? = null
+    @Volatile private var lastReloadAt = 0L
+
     /** [reread] false: only a page was added, the held rows are built again without a read. */
-    private fun reloadMessages(coalesce: Boolean = true, reread: Boolean = true) {
-        if (currentChatId.isBlank()) return
+    private fun reloadMessages(coalesce: Boolean = true, reread: Boolean = true): Job? {
+        if (currentChatId.isBlank()) return null
         if (reread) rereadAsked.incrementAndGet()
-        // Coalesce reload bursts: a flood of incoming messages/presence would
-        // otherwise fire get_messages+list per event, hammering the MLS lock/DB.
-        reloadJob?.cancel()
-        reloadJob = viewModelScope.launch(Dispatchers.IO) {
-            if (coalesce) kotlinx.coroutines.delay(80)
-            try {
-                // Scheduled messages of this chat (only when it has any — a cheap
-                // check; the full list is read on open and after every change).
-                if (repository.held.value[currentChatId].orEmpty().isNotEmpty()) repository.refreshHeld()
-                val asked = rereadAsked.get()
-                val messages = if (asked != rereadDone) fetchWindow(currentChatId).also { rereadDone = asked }
-                    else rangeLock.withLock { loadedRows }
-                val ownId = _uiState.value.ownId
-                val pendingIds = repository.pendingSendIds()
-                val uiMessages = messages.foldToBubbles(ownId, messageLabels).markWhispers(repository.whisperIds(currentChatId), strings.get(R.string.whisper_title)).let { mergeCallLog(it) }.withRunFlags().groupAlbums().applyPendingSending(pendingIds)
-                seedPendingUploads(uiMessages, pendingIds)
-                dropUnreadOnReply(uiMessages)
-                registerAlbumGroups(uiMessages)
-                reconcileFinishedUploads(uiMessages)
-                // Clean up stale TransferEngine snapshots for messages that no
-                // longer exist.
-                transfers.retainOnly(transferKeysOf(uiMessages))
-                // Refresh member count too — after a successful add_member,
-                // the realtime listener applies the Commit and the count
-                // bumps; without re-reading here the subtitle stays stale.
-                val memberCount = try {
-                    repository.chatMemberCount(currentChatId)
-                } catch (_: Exception) { _uiState.value.memberCount }
+        return synchronized(listLock) { waitingReload?.takeIf { it.isActive } ?: queueReload(coalesce) }
+    }
 
-                // Late-resolve peer id once a first inbound message arrives —
-                // when the chat was opened with no history yet, peerId was
-                // empty; now we can finally bind to the peer's profile.
-                val cur = _uiState.value
-                val (resolvedPeerId, resolvedName, resolvedAvatar) = if (!cur.isGroup && cur.peerId.isBlank()) {
-                    val pid = repository.resolvePeerSenderId(currentChatId, ownId)
-                    if (pid.isNotBlank()) {
-                        val p = runCatching { repository.getPeerProfile(pid) }.getOrNull()
-                        Triple(pid, p?.displayName.orEmpty(), p?.avatarPath.orEmpty())
-                    } else Triple("", cur.peerDisplayName, cur.peerAvatarPath)
-                } else Triple(cur.peerId, cur.peerDisplayName, cur.peerAvatarPath)
+    private fun queueReload(coalesce: Boolean): Job {
+        val job = viewModelScope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            // The first of a burst shows at once; the rest of it gathers into the next read.
+            if (coalesce) {
+                val rest = lastReloadAt + RELOAD_GAP_MS - android.os.SystemClock.uptimeMillis()
+                if (rest > 0) kotlinx.coroutines.delay(rest)
+            }
+            listLock.withLock {
+                synchronized(listLock) { waitingReload = null }
+                lastReloadAt = android.os.SystemClock.uptimeMillis()
+                rebuildList()
+            }
+        }
+        waitingReload = job
+        job.start()
+        return job
+    }
 
-                // Hide a blocked peer's incoming messages received after the block.
-                val blockedAtSec = if (cur.peerBlocked && cur.peerNpub.isNotBlank())
-                    repository.blockedAtFor(cur.peerNpub) else 0L
-                val visibleMessages = uiMessages.hideBlockedIncoming(cur.peerBlocked, blockedAtSec)
+    /**
+     * What we just sent shows as soon as its row is read: the rest of a rebuild (members,
+     * rights, profiles) waits for the core, which is busy encrypting that very message.
+     */
+    private fun showOwnFirst(rows: List<MessageUi>) = _uiState.update { ui ->
+        val shown = ui.messages.mapTo(HashSet(ui.messages.size)) { it.id }
+        val fresh = rows.filter { it.id !in shown }
+        if (shown.isEmpty() || fresh.isEmpty() || ui.peerBlocked || fresh.any { !it.isOutgoing }) ui
+        else ui.copy(messages = rows.withKnownStatus(ui.messages)).releasedBy(fresh)
+    }
 
-                val profiles = resolvePeerProfilesFor(visibleMessages, ownId)
+    /** The composer without the text that was sent; what was typed after it stays. */
+    private fun ChatState.released(): ChatState {
+        val sent = leavingText ?: return this
+        return copy(
+            leavingText = null, inputText = if (inputText.startsWith(sent)) inputText.removePrefix(sent) else "",
+            composerPreview = null, composerPreviewUrl = null, composerPreviewLoading = false,
+            replyTo = null, replyQuote = null, isEphemeral = false, isViewOnce = false,
+        )
+    }
 
-                // Detect "removed/banned": for a group, if our own leaf is no
-                // longer among the members (the MLS group was cleaned after a
-                // remove-Commit evicted us), we can't post → show the read-only
-                // strip instead of the composer.
-                val removed = if (cur.isGroup) {
-                    // Persistent flag (set on self-removal, cleared on genuine
-                    // re-add) is authoritative so the notice ALWAYS shows; OR with
-                    // the live check as a fast path.
-                    val persisted = repository.isRemovedFromGroup(currentChatId)
-                    val live = runCatching {
-                        val arr = org.json.JSONArray(repository.listGroupMembers(currentChatId))
-                        (0 until arr.length()).none { arr.getJSONObject(it).optBoolean("is_self", false) }
-                    }.getOrDefault(false)
-                    val unavailable = repository.isGroupUnavailable(currentChatId)
-                    persisted || live || unavailable
-                } else false
-                val mutedUntil = if (cur.isGroup && ownId.isNotBlank())
-                    runCatching { repository.groupMuteUntil(currentChatId, ownId) }.getOrDefault(0L)
-                else 0L
-                val (writeRestricted, closedForMe) = computeWriteState(currentChatId, cur.isGroup, removed)
+    private fun ChatState.releasedBy(fresh: List<MessageUi>): ChatState {
+        val sent = leavingText?.trim() ?: return this
+        return if (fresh.any { it.isOutgoing && it.text.trim() == sent }) released() else this
+    }
 
-                val discussion = cur.discussion?.let { d -> discussionOf(currentChatId, ownId, d.cfg) }
-                val threads = if (thread == null && cur.channel != null) threadSummaries(currentChatId) else cur.threads
-                val voices = voicesFor(currentChatId, cur.isGroup, cur.channel != null || cur.discussion != null)
-                listStamp = ConversationSnapshotCache.stamp()
-                _uiState.value = _uiState.value.copy(
-                    messages = visibleMessages.withKnownStatus(),
+    private suspend fun rebuildList() {
+        try {
+            // Scheduled messages of this chat (only when it has any — a cheap
+            // check; the full list is read on open and after every change).
+            if (repository.held.value[currentChatId].orEmpty().isNotEmpty()) repository.refreshHeld()
+            val asked = rereadAsked.get()
+            val messages = if (asked != rereadDone) fetchWindow(currentChatId).also { rereadDone = asked }
+                else rangeLock.withLock { loadedRows }
+            val ownId = _uiState.value.ownId
+            val pendingIds = repository.pendingSendIds()
+            val uiMessages = messages.foldToBubbles(ownId, messageLabels).markWhispers(repository.whisperIds(currentChatId), strings.get(R.string.whisper_title)).let { mergeCallLog(it) }.withRunFlags().groupAlbums().applyPendingSending(pendingIds)
+            seedPendingUploads(uiMessages, pendingIds)
+            dropUnreadOnReply(uiMessages)
+            registerAlbumGroups(uiMessages)
+            reconcileFinishedUploads(uiMessages)
+            // Clean up stale TransferEngine snapshots for messages that no
+            // longer exist.
+            transfers.retainOnly(transferKeysOf(uiMessages))
+            showOwnFirst(uiMessages)
+            // Refresh member count too — after a successful add_member,
+            // the realtime listener applies the Commit and the count
+            // bumps; without re-reading here the subtitle stays stale.
+            val memberCount = try {
+                repository.chatMemberCount(currentChatId)
+            } catch (_: Exception) { _uiState.value.memberCount }
+
+            // Late-resolve peer id once a first inbound message arrives —
+            // when the chat was opened with no history yet, peerId was
+            // empty; now we can finally bind to the peer's profile.
+            val cur = _uiState.value
+            val (resolvedPeerId, resolvedName, resolvedAvatar) = if (!cur.isGroup && cur.peerId.isBlank()) {
+                val pid = repository.resolvePeerSenderId(currentChatId, ownId)
+                if (pid.isNotBlank()) {
+                    val p = runCatching { repository.getPeerProfile(pid) }.getOrNull()
+                    Triple(pid, p?.displayName.orEmpty(), p?.avatarPath.orEmpty())
+                } else Triple("", cur.peerDisplayName, cur.peerAvatarPath)
+            } else Triple(cur.peerId, cur.peerDisplayName, cur.peerAvatarPath)
+
+            // Hide a blocked peer's incoming messages received after the block.
+            val blockedAtSec = if (cur.peerBlocked && cur.peerNpub.isNotBlank())
+                repository.blockedAtFor(cur.peerNpub) else 0L
+            val visibleMessages = uiMessages.hideBlockedIncoming(cur.peerBlocked, blockedAtSec)
+
+            val profiles = resolvePeerProfilesFor(visibleMessages, ownId)
+
+            // Detect "removed/banned": for a group, if our own leaf is no
+            // longer among the members (the MLS group was cleaned after a
+            // remove-Commit evicted us), we can't post → show the read-only
+            // strip instead of the composer.
+            val removed = if (cur.isGroup) {
+                // Persistent flag (set on self-removal, cleared on genuine
+                // re-add) is authoritative so the notice ALWAYS shows; OR with
+                // the live check as a fast path.
+                val persisted = repository.isRemovedFromGroup(currentChatId)
+                val live = runCatching {
+                    val arr = org.json.JSONArray(repository.listGroupMembers(currentChatId))
+                    (0 until arr.length()).none { arr.getJSONObject(it).optBoolean("is_self", false) }
+                }.getOrDefault(false)
+                val unavailable = repository.isGroupUnavailable(currentChatId)
+                persisted || live || unavailable
+            } else false
+            val mutedUntil = if (cur.isGroup && ownId.isNotBlank())
+                runCatching { repository.groupMuteUntil(currentChatId, ownId) }.getOrDefault(0L)
+            else 0L
+            val (writeRestricted, closedForMe) = computeWriteState(currentChatId, cur.isGroup, removed)
+
+            val discussion = cur.discussion?.let { d -> discussionOf(currentChatId, ownId, d.cfg) }
+            val threads = if (thread == null && cur.channel != null) threadSummaries(currentChatId) else cur.threads
+            val voices = voicesFor(currentChatId, cur.isGroup, cur.channel != null || cur.discussion != null)
+            val shownProfiles = voiced(profiles + commenterProfiles(threads, profiles, ownId), voices, cur.chatInfo)
+            val adminSenders = if (cur.channel != null || cur.discussion != null) adminSendersOf(currentChatId) else emptySet()
+            val notices = !cur.isGroup || repository.groupNotices(currentChatId)
+            val calls = if (cur.isGroup) repository.channelCfg(currentChatId) else null
+            val whispers = repository.whispers(currentChatId)
+            val amAdmin = cur.isGroup && isGroupAdmin(currentChatId)
+            val moderates = cur.isGroup && myGroupRole(currentChatId) in MODERATOR_ROLES
+            // Shared disappearing timer: store is source of truth; a control
+            // notice (from either party) updates it. Display is separate.
+            val timer = if (thread != null) 0 else effectiveChatTimer(currentChatId, uiMessages)
+            val request = repository.isChatRequest(currentChatId)
+            val ban = if (cur.isGroup) repository.chatBan(currentChatId) else null
+            val rights = if (cur.isGroup || resolvedPeerId.isBlank()) true to true else repository.peerCallRights(resolvedPeerId)
+            listStamp = ConversationSnapshotCache.stamp()
+            _uiState.update { ui ->
+                val shown = if (ui.leavingText == null) emptySet() else ui.messages.mapTo(HashSet()) { it.id }
+                ui.releasedBy(visibleMessages.filter { it.id !in shown }).copy(
+                    messages = visibleMessages.withKnownStatus(ui.messages),
                     historyComplete = !hasOlder,
                     memberCount = memberCount,
                     chromeKnown = true,
@@ -2173,32 +2268,31 @@ class ChatViewModel @Inject constructor(
                     // ordinary chat's name and photo.
                     peerDisplayName = if (cur.secretOrigin.isNotEmpty()) cur.peerDisplayName else resolvedName,
                     peerAvatarPath = if (cur.secretOrigin.isNotEmpty()) cur.peerAvatarPath else resolvedAvatar,
-                    peerProfiles = voiced(profiles + commenterProfiles(threads, profiles, ownId), voices, cur.chatInfo),
+                    peerProfiles = shownProfiles,
                     channelVoices = voices,
-                    adminSenders = if (cur.channel != null || cur.discussion != null) adminSendersOf(currentChatId) else emptySet(),
-                    showNotices = !cur.isGroup || repository.groupNotices(currentChatId),
-                    groupCalls = !cur.isGroup || repository.channelCfg(currentChatId).calls,
-                    groupVideoCalls = !cur.isGroup || repository.channelCfg(currentChatId).let { it.calls && it.videoCalls },
-                    whispers = repository.whispers(currentChatId),
+                    adminSenders = adminSenders,
+                    showNotices = notices,
+                    groupCalls = calls == null || calls.calls,
+                    groupVideoCalls = calls == null || (calls.calls && calls.videoCalls),
+                    whispers = whispers,
                     removedFromGroup = removed,
                     mutedUntilMe = if (thread != null) 0L else mutedUntil,
                     writeRestricted = writeRestricted && thread == null,
                     chatClosedUntilMe = if (thread != null) 0L else closedForMe,
-                    isAdmin = cur.isGroup && isGroupAdmin(currentChatId),
-                    canModerate = cur.isGroup && myGroupRole(currentChatId) in MODERATOR_ROLES,
-                    // Shared disappearing timer: store is source of truth; a control
-                    // notice (from either party) updates it. Display is separate.
-                    chatTimerSeconds = if (thread != null) 0 else effectiveChatTimer(currentChatId, uiMessages),
-                    discussion = discussion ?: cur.discussion,
+                    isAdmin = amAdmin,
+                    canModerate = moderates,
+                    chatTimerSeconds = timer,
+                    discussion = discussion ?: ui.discussion,
                     threads = threads,
-                    isRequest = repository.isChatRequest(currentChatId),
-                    ban = if (cur.isGroup) repository.chatBan(currentChatId) else null,
-                    peerCanCall = if (cur.isGroup || resolvedPeerId.isBlank()) true else repository.peerCallRights(resolvedPeerId).first,
-                    peerCanVideo = if (cur.isGroup || resolvedPeerId.isBlank()) true else repository.peerCallRights(resolvedPeerId).second,
+                    isRequest = request,
+                    ban = ban,
+                    peerCanCall = rights.first,
+                    peerCanVideo = rights.second,
                 )
-            } catch (_: Exception) {
-                // Silent reload failure
             }
+            settleEarlyStatus()
+        } catch (_: Exception) {
+            // Silent reload failure
         }
     }
 
@@ -2212,7 +2306,7 @@ class ChatViewModel @Inject constructor(
 
     fun updateInput(text: String) {
         val prev = _uiState.value.inputText
-        _uiState.value = _uiState.value.copy(inputText = text)
+        _uiState.update { ui -> ui.copy(inputText = text) }
         if (!editingMode) refreshComposerPreview(text)
         // Persist as a draft so it survives leaving the chat (shows "Draft" in
         // the list). Encrypted + debounced in the repository. Not while editing.
@@ -2288,13 +2382,13 @@ class ChatViewModel @Inject constructor(
             if (_uiState.value.composerPreviewUrl != url) return@launch
             // The card shows at once; its full picture goes up meanwhile, so a
             // send right away does not wait for the upload.
-            _uiState.value = _uiState.value.copy(composerPreview = data, composerPreviewLoading = false)
+            _uiState.update { ui -> ui.copy(composerPreview = data, composerPreviewLoading = false) }
             if (data != null) {
                 val up = viewModelScope.async(Dispatchers.IO) { withPictureRef(data) }
                 composerPictureTask = url to up
                 val withRef = runCatching { up.await() }.getOrNull() ?: return@launch
                 if (_uiState.value.composerPreviewUrl == url) {
-                    _uiState.value = _uiState.value.copy(composerPreview = withRef)
+                    _uiState.update { ui -> ui.copy(composerPreview = withRef) }
                 }
             }
         }
@@ -2304,7 +2398,7 @@ class ChatViewModel @Inject constructor(
     fun dismissComposerPreview() {
         dismissedPreviewUrl = _uiState.value.composerPreviewUrl
         cancelComposerPreviewTask()
-        _uiState.value = _uiState.value.copy(composerPreview = null, composerPreviewUrl = null, composerPreviewLoading = false)
+        _uiState.update { ui -> ui.copy(composerPreview = null, composerPreviewUrl = null, composerPreviewLoading = false) }
     }
 
     private fun resetComposerPreview() {
@@ -2389,11 +2483,13 @@ class ChatViewModel @Inject constructor(
 
     /** The next message sent in this chat goes out at [atMillis]. */
     fun armSilent() {
-        if (currentChatId.isNotBlank()) repository.armSilent(currentChatId)
+        val chatId = currentChatId
+        if (chatId.isNotBlank()) arm { repository.armSilent(chatId) }
     }
 
     fun armSchedule(atMillis: Long) {
-        if (currentChatId.isNotBlank()) repository.armSchedule(currentChatId, atMillis)
+        val chatId = currentChatId
+        if (chatId.isNotBlank()) arm { repository.armSchedule(chatId, atMillis) }
     }
 
     fun sendHeldNow(id: String) = viewModelScope.launch { repository.sendHeldNow(id); reloadMessages() }
@@ -2417,16 +2513,16 @@ class ChatViewModel @Inject constructor(
     }
 
     fun setReplyTo(message: MessageUi?, quote: String? = null) {
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { ui -> ui.copy(
             replyTo = message,
             replyQuote = if (message == null) null else quote?.trim()?.takeIf { it.isNotEmpty() }?.take(QUOTE_MAX),
-        )
+        ) }
     }
 
     /** The open reply, taken by a media send: the bar closes as the message goes out. */
     private fun takeReplyId(): String? {
         val r = _uiState.value.replyTo ?: return null
-        _uiState.value = _uiState.value.copy(replyTo = null, replyQuote = null)
+        _uiState.update { ui -> ui.copy(replyTo = null, replyQuote = null) }
         return r.id.substringBefore("#al")
     }
 
@@ -2523,7 +2619,7 @@ class ChatViewModel @Inject constructor(
         val fileSize = runCatching { java.io.File(localPath).length() }.getOrDefault(0L)
         val limit = AttachmentLimits.limitForMediaType(mediaType)
         if (fileSize > limit) {
-            _uiState.value = _uiState.value.copy(
+            _uiState.update { ui -> ui.copy(
                 error = strings.get(
                     R.string.attachment_limit_with_current,
                     strings.get(
@@ -2533,7 +2629,7 @@ class ChatViewModel @Inject constructor(
                     fileSize / (1024 * 1024),
                 ),
                 showAttachPanel = false,
-            )
+            ) }
             return
         }
         // Only EXPLICIT per-message ephemeral / view-once routes through the
@@ -2568,10 +2664,10 @@ class ChatViewModel @Inject constructor(
         if (msgId == null) {
             fanOut?.abandon()
             // The rules refused it (a comment of a forbidden kind, a restriction): say which.
-            _uiState.value = _uiState.value.copy(
+            _uiState.update { ui -> ui.copy(
                 error = com.alphamessenger.ui.channel.WriteStatus.fromError(persisted.exceptionOrNull()?.message)?.text()
                     ?: strings.get(R.string.chat_media_send_failed),
-            )
+            ) }
             return
         }
         stopTyping()
@@ -2580,7 +2676,7 @@ class ChatViewModel @Inject constructor(
         // upload ring (onUploadPreparing publishes immediately) — no ▶ flash before it.
         transfers.onUploadPreparing(msgId)
         reloadMessages()                         // bubble appears (ring + "sending")
-        _uiState.value = _uiState.value.copy(showAttachPanel = false)
+        _uiState.update { ui -> ui.copy(showAttachPanel = false) }
         val poster = when (mediaType) {
             "video" -> makeVideoPosterB64(localPath)
             "image" -> makeImagePosterB64(localPath)
@@ -2891,14 +2987,14 @@ class ChatViewModel @Inject constructor(
                     if (com.alphamessenger.util.GallerySaver.save(appContext, File(path), type == "video", m.mediaFilename)) toGallery++
                 } else if (com.alphamessenger.util.GallerySaver.saveFile(appContext, File(path), m.mediaFilename)) toDownloads++
             }
-            _uiState.value = _uiState.value.copy(
+            _uiState.update { ui -> ui.copy(
                 error = when {
                     toGallery > 0 && toDownloads > 0 -> strings.get(R.string.chat_saved_mixed_count, toGallery + toDownloads)
                     toDownloads > 0 -> strings.get(R.string.chat_saved_to_downloads_count, toDownloads)
                     toGallery > 0 -> strings.get(R.string.chat_saved_to_gallery_count, toGallery)
                     else -> strings.get(R.string.chat_save_gallery_failed)
                 }
-            )
+            ) }
         }
     }
 
@@ -3240,7 +3336,7 @@ class ChatViewModel @Inject constructor(
         if (currentChatId.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { repository.sendPoll(currentChatId, json, thread = threadFor(currentChatId)) }
-                .onFailure { _uiState.value = _uiState.value.copy(error = strings.get(R.string.poll_send_failed)) }
+                .onFailure { _uiState.update { ui -> ui.copy(error = strings.get(R.string.poll_send_failed)) } }
             reloadMessages()
         }
     }
@@ -3249,7 +3345,7 @@ class ChatViewModel @Inject constructor(
         if (currentChatId.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { repository.sendLocation(currentChatId, lat, lng, name, address, thread = threadFor(currentChatId)) }
-                .onFailure { _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_location_send_failed)) }
+                .onFailure { _uiState.update { ui -> ui.copy(error = strings.get(R.string.chat_location_send_failed)) } }
             reloadMessages()
         }
     }
@@ -3266,7 +3362,7 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val file = copyUriToCache(uri)
             if (file == null) {
-                _uiState.value = _uiState.value.copy(error = strings.get(R.string.attach_reject_title_unreadable))
+                _uiState.update { ui -> ui.copy(error = strings.get(R.string.attach_reject_title_unreadable)) }
                 return@launch
             }
             // Picking an image/video via "File" → send as a document but with a
@@ -3307,7 +3403,7 @@ class ChatViewModel @Inject constructor(
             }
         }
         if (firstReject != null) {
-            _uiState.value = _uiState.value.copy(attachmentRejection = firstReject, showAttachPanel = false)
+            _uiState.update { ui -> ui.copy(attachmentRejection = firstReject, showAttachPanel = false) }
             return emptyList()
         }
         return items.map { it.first }
@@ -3364,7 +3460,7 @@ class ChatViewModel @Inject constructor(
         val cap = caption?.trim()?.takeIf { it.isNotEmpty() }
         val ttl: UInt = _uiState.value.chatTimerSeconds.takeIf { it > 0 }?.toUInt() ?: 0u
         val chatId = currentChatId
-        _uiState.value = _uiState.value.copy(showAttachPanel = false)
+        _uiState.update { ui -> ui.copy(showAttachPanel = false) }
         val replyTo = takeReplyId()
         stopTyping()
         // Submission goes on the app scope: the screen can close the same
@@ -3405,7 +3501,7 @@ class ChatViewModel @Inject constructor(
                 ) ?: break
             }
             if (msgId == null) {
-                _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_media_send_failed))
+                _uiState.update { ui -> ui.copy(error = strings.get(R.string.chat_media_send_failed)) }
                 return@launch
             }
             if (chatId == currentChatId) reloadMessages()
@@ -3423,29 +3519,29 @@ class ChatViewModel @Inject constructor(
     // --- Ephemeral / view-once ---
 
     fun setEphemeral(enabled: Boolean) {
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { ui -> ui.copy(
             isEphemeral = enabled,
-            isViewOnce = if (enabled) false else _uiState.value.isViewOnce
-        )
+            isViewOnce = if (enabled) false else ui.isViewOnce
+        ) }
     }
 
     fun setViewOnce(enabled: Boolean) {
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { ui -> ui.copy(
             isViewOnce = enabled,
-            isEphemeral = if (enabled) false else _uiState.value.isEphemeral
-        )
+            isEphemeral = if (enabled) false else ui.isEphemeral
+        ) }
     }
 
     fun setEphemeralTimer(timerOption: EphemeralTimerOption) {
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { ui -> ui.copy(
             ephemeralTimer = timerOption.label,
             isEphemeral = timerOption.seconds > 0,
             showEphemeralSheet = false
-        )
+        ) }
     }
 
     fun setShowEphemeralSheet(show: Boolean) {
-        _uiState.value = _uiState.value.copy(showEphemeralSheet = show)
+        _uiState.update { ui -> ui.copy(showEphemeralSheet = show) }
     }
 
     // --- Send message — dispatches to correct FFI method ---
@@ -3457,6 +3553,8 @@ class ChatViewModel @Inject constructor(
      * settings.
      */
     fun sendMessage(alsoTo: List<String> = emptyList()) {
+        // A second tap while the first text is still leaving sends only what was typed since.
+        _uiState.update { it.released() }
         val text = _uiState.value.inputText
         if (text.isBlank()) {
             return
@@ -3471,21 +3569,27 @@ class ChatViewModel @Inject constructor(
         if (pictureUp != null) composerPictureTask = null  // handed over too
         val previewDismissedUrl = dismissedPreviewUrl
         resetComposerPreview()
-        _uiState.value = _uiState.value.copy(composerPreview = null, composerPreviewUrl = null, composerPreviewLoading = false)
-        if (currentChatId.isBlank()) {
+        val chatId = currentChatId
+        if (chatId.isBlank()) {
             android.util.Log.e("ChatViewModel", "sendMessage: currentChatId is BLANK — loadMessages was never called?")
-            _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_not_loaded))
+            _uiState.update { ui -> ui.copy(error = strings.get(R.string.chat_not_loaded)) }
             return
+        }
+        // Taken as it stands at the tap.
+        val composed = _uiState.value
+        val replyTo = composed.replyTo
+        _uiState.update { ui -> ui.copy(leavingText = text, error = null) }
+        // A slow start (a link card on its way) does not keep the field.
+        viewModelScope.launch {
+            delay(LEAVE_WAIT_MS)
+            _uiState.update { ui -> if (ui.leavingText === text) ui.released() else ui }
         }
         // The text is committed to being sent (the queue is offline-tolerant) →
         // drop the draft so the chat list stops showing "Draft".
-        val chatForDraft = currentChatId
-        if (thread == null) viewModelScope.launch(Dispatchers.IO) { runCatching { repository.clearDraft(chatForDraft) } }
+        if (thread == null) viewModelScope.launch(Dispatchers.IO) { runCatching { repository.clearDraft(chatId) } }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.value = _uiState.value.copy(isSending = true, error = null)
-            try {
-                val replyTo = _uiState.value.replyTo
+        inOrder {
+            val failure = try {
                 // The link card for the whole Share: the URL is parsed ONCE and
                 // the other recipients reuse the result — no second network
                 // round-trip.
@@ -3499,10 +3603,10 @@ class ChatViewModel @Inject constructor(
                     parts.forEachIndexed { i, part ->
                         when {
                             i == 0 && replyTo != null ->
-                                repository.sendReply(currentChatId, replyTo.id, part, replyQuoteSnippet(replyTo), thread = threadFor(currentChatId))
-                            _uiState.value.chatTimerSeconds > 0 ->
-                                repository.sendDisappearing(currentChatId, part, _uiState.value.chatTimerSeconds.toUInt())
-                            else -> repository.sendText(currentChatId, part, thread = threadFor(currentChatId))
+                                repository.sendReply(chatId, replyTo.id, part, replyQuoteSnippet(replyTo), thread = thread)
+                            composed.chatTimerSeconds > 0 ->
+                                repository.sendDisappearing(chatId, part, composed.chatTimerSeconds.toUInt())
+                            else -> repository.sendText(chatId, part, thread = thread)
                         }
                     }
                 } else when {
@@ -3512,20 +3616,20 @@ class ChatViewModel @Inject constructor(
                         // renders it even without the original message. For media
                         // (no text) build a descriptive label so the quote shows
                         // "🎵 Music" / "📷 Photo" etc. instead of a blank "Message".
-                        repository.sendReply(currentChatId, replyTo.id, text, replyQuoteSnippet(replyTo), thread = threadFor(currentChatId))
+                        repository.sendReply(chatId, replyTo.id, text, replyQuoteSnippet(replyTo), thread = thread)
                     }
                     // A comment is never one-time or disappearing.
-                    _uiState.value.isViewOnce && thread == null -> {
-                        repository.sendEphemeralText(currentChatId, text, "view_once", 0u)
+                    composed.isViewOnce && thread == null -> {
+                        repository.sendEphemeralText(chatId, text, "view_once", 0u)
                     }
-                    _uiState.value.isEphemeral && thread == null -> {
-                        val timerOption = EPHEMERAL_TIMER_OPTIONS.find { it.label == _uiState.value.ephemeralTimer }
+                    composed.isEphemeral && thread == null -> {
+                        val timerOption = EPHEMERAL_TIMER_OPTIONS.find { it.label == composed.ephemeralTimer }
                         val ttl = timerOption?.seconds?.toUInt() ?: 3600u
-                        repository.sendDisappearing(currentChatId, text, ttl)
+                        repository.sendDisappearing(chatId, text, ttl)
                     }
-                    _uiState.value.chatTimerSeconds > 0 -> {
+                    composed.chatTimerSeconds > 0 -> {
  // classic per-chat auto-delete timer.
-                        repository.sendDisappearing(currentChatId, text, _uiState.value.chatTimerSeconds.toUInt())
+                        repository.sendDisappearing(chatId, text, composed.chatTimerSeconds.toUInt())
                     }
                     else -> {
                         // ONE bubble: if the text has a URL, fetch Open Graph and
@@ -3550,18 +3654,18 @@ class ChatViewModel @Inject constructor(
                         linkCard = og
                         if (og != null) {
                             repository.sendLinkPreview(
-                                currentChatId, og.url, og.title, og.description, og.image.inlineOnly(), og.site, text,
-                                thread = threadFor(currentChatId), imageRef = og.imageRef, video = og.video,
+                                chatId, og.url, og.title, og.description, og.image.inlineOnly(), og.site, text,
+                                thread = thread, imageRef = og.imageRef, video = og.video,
                             )
                         } else {
-                            repository.sendText(currentChatId, text, thread = threadFor(currentChatId))
+                            repository.sendText(chatId, text, thread = thread)
                         }
                     }
                 }
                 // Other Share recipients: same text (and the same link card if
                 // already parsed) — on the repository scope so leaving the screen
                 // does not cut the fan-out.
-                val extras = alsoTo.filter { it != currentChatId && it.isNotBlank() }.distinct()
+                val extras = alsoTo.filter { it != chatId && it.isNotBlank() }.distinct()
                 if (extras.isNotEmpty()) {
                     val card = linkCard
                     repository.runDetached {
@@ -3577,40 +3681,50 @@ class ChatViewModel @Inject constructor(
                         }
                     }
                 }
-                // Reload messages after sending (a scheduled one moves out of the chat).
-                repository.refreshHeld()
-                val messages = fetchWindow(currentChatId)
-                val ownId = _uiState.value.ownId
-                android.util.Log.i(
-                    "ChatViewModel",
-                    "sendMessage OK: reloaded ${messages.size} message(s) (ownId='${ownId.take(12)}…')"
-                )
-                // Message sent → we're no longer typing.
-                stopTyping()
-                _uiState.value = _uiState.value.copy(
-                    messages = messages.foldToBubbles(ownId, messageLabels).markWhispers(repository.whisperIds(currentChatId), strings.get(R.string.whisper_title)).let { mergeCallLog(it) }.withRunFlags().groupAlbums().applyPendingSending(repository.pendingSendIds()).withKnownStatus(),
-                    inputText = "",
-                    replyTo = null,
-                    replyQuote = null,
-                    isEphemeral = false,
-                    isViewOnce = false,
-                    isSending = false
-                )
+                null
             } catch (e: MessengerException) {
-                android.util.Log.e("ChatViewModel", "sendMessage MessengerException", e)
-                _uiState.value = _uiState.value.copy(
-                    isSending = false,
-                    error = com.alphamessenger.ui.channel.WriteStatus.fromError(e.message)?.text()
-                        ?: strings.get(R.string.chat_error_send, e.message ?: "")
-                )
+                android.util.Log.e("ChatViewModel", "sendMessage failed", e)
+                com.alphamessenger.ui.channel.WriteStatus.fromError(e.message)?.text() ?: strings.get(R.string.chat_error_send, e.message ?: "")
             } catch (e: Exception) {
-                android.util.Log.e("ChatViewModel", "sendMessage generic exception", e)
-                _uiState.value = _uiState.value.copy(
-                    isSending = false,
-                    error = strings.get(R.string.error_with_reason, e.message ?: "")
-                )
+                android.util.Log.e("ChatViewModel", "sendMessage failed", e)
+                strings.get(R.string.error_with_reason, e.message ?: "")
             }
+            if (failure != null) {
+                // Not sent: the text comes back, unless the next one is being written already.
+                _uiState.update { ui ->
+                    if (ui.leavingText === text) ui.copy(leavingText = null, error = failure)
+                    else if (ui.inputText.isBlank()) ui.copy(inputText = text, replyTo = replyTo, replyQuote = composed.replyQuote, error = failure)
+                    else ui.copy(error = failure)
+                }
+                return@inOrder
+            }
+            // A scheduled one moves out of the chat.
+            repository.refreshHeld()
+            val shown = reloadMessages(coalesce = false)
+            // Scheduled, or gone out in parts: no bubble took it over. The next text does not wait for this.
+            viewModelScope.launch {
+                shown?.join()
+                _uiState.update { ui -> if (ui.leavingText === text) ui.released() else ui }
+            }
+            if (_uiState.value.inputText.isBlank()) stopTyping()
         }
+    }
+
+    /** Texts go to the core one by one, in the order Send was tapped. */
+    private val textLane = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED).also { lane ->
+        // Outlives the screen: what was sent before leaving still goes out.
+        repository.detachedScope.launch(Dispatchers.IO) { for (send in lane) runCatching { send() } }
+    }
+    private val textsInLane = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun inOrder(send: suspend () -> Unit) {
+        textsInLane.incrementAndGet()
+        textLane.trySend { try { send() } finally { textsInLane.decrementAndGet() } }
+    }
+
+    /** The core arms the chat's NEXT message: with texts still on their way, after them. */
+    private fun arm(set: () -> Unit) {
+        if (textsInLane.get() == 0) set() else inOrder { set() }
     }
 
     // --- Reactions ---
@@ -3634,18 +3748,13 @@ class ChatViewModel @Inject constructor(
                 // The group does not allow this one: nothing is sent (removing stays possible).
                 if (!alreadyReacted && !_uiState.value.reactionPolicy.allows(emoji)) return@launch
                 repository.sendReaction(currentChatId, messageId, emoji, remove = alreadyReacted)
-                val messages = fetchWindow(currentChatId)
-                val ownId = _uiState.value.ownId
-                _uiState.value = _uiState.value.copy(
-                    messages = messages.foldToBubbles(ownId, messageLabels).markWhispers(repository.whisperIds(currentChatId), strings.get(R.string.whisper_title)).let { mergeCallLog(it) }.withRunFlags().groupAlbums().applyPendingSending(repository.pendingSendIds()),
-                    showReactionPicker = false,
-                    reactionTarget = null
-                )
+                _uiState.update { ui -> ui.copy(showReactionPicker = false, reactionTarget = null) }
+                reloadNow()
             } catch (e: MessengerException) {
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     error = strings.get(R.string.chat_error_reaction, e.message ?: ""),
                     showReactionPicker = false
-                )
+                ) }
             }
         }
     }
@@ -3668,13 +3777,13 @@ class ChatViewModel @Inject constructor(
             val discussion = _uiState.value.discussion?.let { d ->
                 channel?.let { discussionOf(chatId, _uiState.value.ownId, it) } ?: d
             }
-            _uiState.value = _uiState.value.copy(reactionPolicy = policy, pinnedIds = pins, canPin = canPin,
+            _uiState.update { ui -> ui.copy(reactionPolicy = policy, pinnedIds = pins, canPin = canPin,
                 channel = if (thread != null) null else channel,
                 channelViews = if (thread != null) emptyMap() else views,
                 channelForwards = if (thread != null) emptyMap() else forwards,
                 isOwner = owner,
                 groupProtect = groupProtect || (thread != null && channel?.protect == true),
-                discussion = discussion)
+                discussion = discussion) }
         }
     }
 
@@ -3693,10 +3802,10 @@ class ChatViewModel @Inject constructor(
         val cfg = _uiState.value.channel ?: return
         val closed = if (open) cfg.closed - postId else (cfg.closed + postId).distinct()
         val next = cfg.copy(closed = closed)
-        _uiState.value = _uiState.value.copy(channel = next)
+        _uiState.update { ui -> ui.copy(channel = next) }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { repository.setChannelCfg(chatId, next) }
-                .onFailure { _uiState.value = _uiState.value.copy(channel = cfg, error = it.message) }
+                .onFailure { _uiState.update { ui -> ui.copy(channel = cfg, error = it.message) } }
         }
     }
 
@@ -3717,19 +3826,19 @@ class ChatViewModel @Inject constructor(
                 // "For good" = a hundred years: the mute record has no separate forever flag.
                 val until = if (action.hours <= 0) now + 100L * 365 * 24 * 3600 else now + action.hours * 3600
                 val ok = repository.muteCommenter(chatId, action.m.senderId, nameOf(action.m), until)
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     error = strings.get(if (ok) R.string.member_muted else R.string.error_generic),
-                )
+                ) }
             }
             is com.alphamessenger.ui.channel.CommentAction.Unmute -> viewModelScope.launch(Dispatchers.IO) {
                 val ok = repository.unmuteCommenter(chatId, action.m.senderId, nameOf(action.m))
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     error = strings.get(if (ok) R.string.member_unmuted else R.string.error_generic),
-                )
+                ) }
             }
             is com.alphamessenger.ui.channel.CommentAction.Ban -> viewModelScope.launch(Dispatchers.IO) {
                 val ok = repository.banCommenter(chatId, action.m.senderId)
-                if (!ok) _uiState.value = _uiState.value.copy(error = strings.get(R.string.error_generic))
+                if (!ok) _uiState.update { ui -> ui.copy(error = strings.get(R.string.error_generic)) }
                 reloadMessages()
             }
         }
@@ -3747,7 +3856,7 @@ class ChatViewModel @Inject constructor(
         val chatId = currentChatId
         viewModelScope.launch(Dispatchers.IO) {
             repository.acceptChatRequest(chatId)
-            _uiState.value = _uiState.value.copy(isRequest = false)
+            _uiState.update { ui -> ui.copy(isRequest = false) }
         }
     }
 
@@ -3770,23 +3879,23 @@ class ChatViewModel @Inject constructor(
         if (chatId.isBlank() || !_uiState.value.canPin) return
         val before = _uiState.value.pinnedIds
         val pin = id !in before
-        _uiState.value = _uiState.value.copy(pinnedIds = if (pin) listOf(id) + before else before - id)
+        _uiState.update { ui -> ui.copy(pinnedIds = if (pin) listOf(id) + before else before - id) }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { repository.pinMessage(chatId, id, pin) }.onFailure {
-                _uiState.value = _uiState.value.copy(pinnedIds = before, error = it.message)
+                _uiState.update { ui -> ui.copy(pinnedIds = before, error = it.message) }
             }
         }
     }
 
     fun showReactionPicker(messageId: String) {
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { ui -> ui.copy(
             showReactionPicker = true,
             reactionTarget = messageId
-        )
+        ) }
     }
 
     fun hideReactionPicker() {
-        _uiState.value = _uiState.value.copy(showReactionPicker = false, reactionTarget = null)
+        _uiState.update { ui -> ui.copy(showReactionPicker = false, reactionTarget = null) }
     }
 
     // --- Delete / Edit ---
@@ -3843,7 +3952,7 @@ class ChatViewModel @Inject constructor(
                 reloadMessages()
                 if (com.alphamessenger.assistant.isAssistantChat(currentChatId)) assistant.reanswer(currentChatId, messageId)
             } catch (e: MessengerException) {
-                _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_error_edit, e.message ?: ""))
+                _uiState.update { ui -> ui.copy(error = strings.get(R.string.chat_error_edit, e.message ?: "")) }
             }
         }
     }
@@ -3887,7 +3996,7 @@ class ChatViewModel @Inject constructor(
         if (id.isBlank() || body.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { repository.sendEphemeralText(id, body, "whisper", secs.toUInt()) }
-                .onFailure { _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_media_send_failed)) }
+                .onFailure { _uiState.update { ui -> ui.copy(error = strings.get(R.string.chat_media_send_failed)) } }
             reloadMessages()
         }
     }
@@ -3896,7 +4005,7 @@ class ChatViewModel @Inject constructor(
     fun sendWhisperPhoto(uri: android.net.Uri, secs: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             val file = copyUriToCache(uri) ?: run {
-                _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_media_send_failed))
+                _uiState.update { ui -> ui.copy(error = strings.get(R.string.chat_media_send_failed)) }
                 return@launch
             }
             sendEphemeralMedia(file.absolutePath, "image", "whisper", secs.toUInt())
@@ -3940,7 +4049,7 @@ class ChatViewModel @Inject constructor(
                 val idx = current.indexOfFirst { it.id == messageId }
                 if (idx >= 0) {
                     current[idx] = current[idx].copy(isViewOnceConsumed = true)
-                    _uiState.value = _uiState.value.copy(messages = current)
+                    _uiState.update { ui -> ui.copy(messages = current) }
                 }
             } catch (_: Exception) {
                 // Best effort
@@ -3953,7 +4062,7 @@ class ChatViewModel @Inject constructor(
     fun startRecording() {
         // A discussion where voice notes are not allowed: say so before recording anything.
         _uiState.value.discussion?.voice?.takeIf { !it.ok }?.let { st ->
-            _uiState.value = _uiState.value.copy(error = st.text())
+            _uiState.update { ui -> ui.copy(error = st.text()) }
             return
         }
         try {
@@ -3976,22 +4085,22 @@ class ChatViewModel @Inject constructor(
                 start()
             }
 
-            _uiState.value = _uiState.value.copy(
+            _uiState.update { ui -> ui.copy(
                 isRecording = true,
                 isRecordingLocked = false,
                 recordingPaused = false,
                 recordingDuration = 0,
-            )
+            ) }
 
             // Tell the peer we're recording, then refresh the signal every
             // few seconds so it doesn't expire mid-recording.
             emitChatState("recording")
             startRecordingTicker()
         } catch (e: Exception) {
-            _uiState.value = _uiState.value.copy(
+            _uiState.update { ui -> ui.copy(
                 error = strings.get(R.string.chat_error_recording, e.message ?: ""),
                 isRecording = false
-            )
+            ) }
         }
     }
 
@@ -4011,7 +4120,7 @@ class ChatViewModel @Inject constructor(
                 _recorderTicks.tryEmit(RecorderTick(norm))
                 if (ms % 1000 == 0) {
                     val secs = _uiState.value.recordingDuration + 1
-                    _uiState.value = _uiState.value.copy(recordingDuration = secs)
+                    _uiState.update { ui -> ui.copy(recordingDuration = secs) }
                     if (secs % 6 == 0) emitChatState("recording")
                 }
             }
@@ -4025,9 +4134,9 @@ class ChatViewModel @Inject constructor(
         if (rec == null) {
             recordingJob?.cancel(); recordingJob = null
             recordingFile?.delete(); recordingFile = null
-            _uiState.value = _uiState.value.copy(
+            _uiState.update { ui -> ui.copy(
                 isRecording = false, isRecordingLocked = false, recordingDuration = 0,
-            )
+            ) }
             return
         }
         // MediaRecorder.stop() throws if called before any frame was captured
@@ -4039,9 +4148,9 @@ class ChatViewModel @Inject constructor(
         emitChatState("paused")
         val duration = _uiState.value.recordingDuration
         val file = recordingFile
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { ui -> ui.copy(
             isRecording = false, isRecordingLocked = false, recordingDuration = 0,
-        )
+        ) }
         if (stopped && duration > 0 && file != null && file.exists() && currentChatId.isNotBlank()) {
             val replyTo = takeReplyId()
             viewModelScope.launch(Dispatchers.IO) {
@@ -4074,7 +4183,7 @@ class ChatViewModel @Inject constructor(
             val store = com.alphamessenger.ui.sticker.StickerStore
             val ref = store.refFor(appContext, repository, packId, sticker)
             if (ref == null) {
-                _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_media_send_failed))
+                _uiState.update { ui -> ui.copy(error = strings.get(R.string.chat_media_send_failed)) }
                 return@launch
             }
             // An own pack gets its lasting link now (keys only, no network), so
@@ -4107,21 +4216,21 @@ class ChatViewModel @Inject constructor(
 
     /** Tap-to-record: enter the locked recording panel (recording continues). */
     fun lockRecording() {
-        if (recorder != null) _uiState.value = _uiState.value.copy(isRecordingLocked = true)
+        if (recorder != null) _uiState.update { ui -> ui.copy(isRecordingLocked = true) }
     }
 
     fun pauseRecording() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching { recorder?.pause() }
             recordingJob?.cancel(); recordingJob = null
-            _uiState.value = _uiState.value.copy(recordingPaused = true)
+            _uiState.update { ui -> ui.copy(recordingPaused = true) }
         }
     }
 
     fun resumeRecording() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching { recorder?.resume() }
-            _uiState.value = _uiState.value.copy(recordingPaused = false)
+            _uiState.update { ui -> ui.copy(recordingPaused = false) }
             startRecordingTicker()
         }
     }
@@ -4134,10 +4243,10 @@ class ChatViewModel @Inject constructor(
         recordingJob?.cancel(); recordingJob = null
         emitChatState("paused")
         recordingFile?.delete(); recordingFile = null
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { ui -> ui.copy(
             isRecording = false, isRecordingLocked = false, recordingPaused = false,
             recordingDuration = 0,
-        )
+        ) }
     }
 
     private fun formatDuration(seconds: Int): String {
@@ -4149,19 +4258,19 @@ class ChatViewModel @Inject constructor(
     // --- UI state toggles ---
 
     fun setShowAttachPanel(show: Boolean) {
-        _uiState.value = _uiState.value.copy(showAttachPanel = show)
+        _uiState.update { ui -> ui.copy(showAttachPanel = show) }
     }
 
     fun setShowChatMenu(show: Boolean) {
-        _uiState.value = _uiState.value.copy(showChatMenu = show)
+        _uiState.update { ui -> ui.copy(showChatMenu = show) }
     }
 
     fun clearError() {
-        _uiState.value = _uiState.value.copy(error = null)
+        _uiState.update { ui -> ui.copy(error = null) }
     }
 
     fun dismissAttachmentRejection() {
-        _uiState.value = _uiState.value.copy(attachmentRejection = null)
+        _uiState.update { ui -> ui.copy(attachmentRejection = null) }
     }
 
     /**
@@ -4173,9 +4282,9 @@ class ChatViewModel @Inject constructor(
     fun acceptsAttachment(uri: android.net.Uri, mediaType: String): Boolean {
         val r = com.alphamessenger.config.AttachmentLimits.validateUri(appContext, uri, mediaType)
             ?: return true
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { ui -> ui.copy(
             attachmentRejection = AttachmentRejectionUi(mediaType, r.kind, r.selectedBytes, r.limitBytes),
-        )
+        ) }
         return false
     }
 
@@ -4185,10 +4294,10 @@ class ChatViewModel @Inject constructor(
     private fun passesAttachmentCheck(uri: android.net.Uri, mediaType: String): Boolean {
         val r = com.alphamessenger.config.AttachmentLimits.validateUri(appContext, uri, mediaType)
             ?: return true
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { ui -> ui.copy(
             attachmentRejection = AttachmentRejectionUi(mediaType, r.kind, r.selectedBytes, r.limitBytes),
             showAttachPanel = false,
-        )
+        ) }
         return false
     }
 
@@ -4200,7 +4309,7 @@ class ChatViewModel @Inject constructor(
                 repository.addMember(chatId, peerKeyPackageBase64)
                 reloadMessages()
             } catch (e: MessengerException) {
-                _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_error_add_member, e.message ?: ""))
+                _uiState.update { ui -> ui.copy(error = strings.get(R.string.chat_error_add_member, e.message ?: "")) }
             }
         }
     }
@@ -4213,28 +4322,28 @@ class ChatViewModel @Inject constructor(
      */
     fun addMemberByNpub(chatId: String, npub: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.value = _uiState.value.copy(isAddingMember = true)
+            _uiState.update { ui -> ui.copy(isAddingMember = true) }
             try {
                 repository.addMemberByNpub(chatId, npub)
-                _uiState.value = _uiState.value.copy(isAddingMember = false, addMemberOk = true)
+                _uiState.update { ui -> ui.copy(isAddingMember = false, addMemberOk = true) }
                 reloadMessages()
             } catch (e: MessengerException) {
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     isAddingMember = false,
                     error = if (e.isGroupFull()) strings.get(R.string.group_full, com.alphamessenger.util.MAX_GROUP_MEMBERS)
                         else strings.get(R.string.chat_error_invite, e.message ?: ""),
-                )
+                ) }
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     isAddingMember = false,
                     error = strings.get(R.string.error_with_reason, e.message ?: ""),
-                )
+                ) }
             }
         }
     }
 
     fun clearAddMemberOk() {
-        _uiState.value = _uiState.value.copy(addMemberOk = false)
+        _uiState.update { ui -> ui.copy(addMemberOk = false) }
     }
 
 
@@ -4244,7 +4353,7 @@ class ChatViewModel @Inject constructor(
                 repository.removeMember(chatId, leafIndex)
                 reloadMessages()
             } catch (e: MessengerException) {
-                _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_error_remove_member, e.message ?: ""))
+                _uiState.update { ui -> ui.copy(error = strings.get(R.string.chat_error_remove_member, e.message ?: "")) }
             }
         }
     }
@@ -4306,9 +4415,9 @@ class ChatViewModel @Inject constructor(
                 repository.leaveChat(chatId)
                 // Instantly switch the composer to the "Group unavailable" strip
                 // (don't wait for a re-open/reload to re-detect availability).
-                _uiState.value = _uiState.value.copy(removedFromGroup = true)
+                _uiState.update { ui -> ui.copy(removedFromGroup = true) }
             } catch (e: MessengerException) {
-                _uiState.value = _uiState.value.copy(error = strings.get(R.string.chat_error_leave, e.message ?: ""))
+                _uiState.update { ui -> ui.copy(error = strings.get(R.string.chat_error_leave, e.message ?: "")) }
             }
         }
     }
@@ -4318,13 +4427,13 @@ class ChatViewModel @Inject constructor(
         val np = _uiState.value.peerNpub
         if (np.isBlank()) return
         repository.blockUser(np, _uiState.value.peerDisplayName, _uiState.value.peerAvatarPath)
-        _uiState.value = _uiState.value.copy(peerBlocked = true)
+        _uiState.update { ui -> ui.copy(peerBlocked = true) }
     }
     fun unblockPeer() {
         val np = _uiState.value.peerNpub
         if (np.isBlank()) return
         repository.unblockUser(np)
-        _uiState.value = _uiState.value.copy(peerBlocked = false)
+        _uiState.update { ui -> ui.copy(peerBlocked = false) }
     }
 
     /** Top-bar menu: toggle this chat's mute (Notifications). */
@@ -4337,7 +4446,7 @@ class ChatViewModel @Inject constructor(
                 // 0 = unmute; ~10 years = effectively permanent mute.
                 repository.muteChat(id, if (nowMuted) 0L else 10L * 365 * 24 * 3600)
             }
-            _uiState.value = _uiState.value.copy(isMuted = !nowMuted)
+            _uiState.update { ui -> ui.copy(isMuted = !nowMuted) }
         }
     }
 
@@ -4357,22 +4466,22 @@ class ChatViewModel @Inject constructor(
     /** A secret chat speaks as the peer of its ordinary chat, never calls, and
      *  disappears in a day unless set otherwise; a 1:1 chat shows the peer's
      *  pending invitations. */
-    private suspend fun withSecretState(st: ChatState, chatId: String, isGroup: Boolean, memberCount: Int): ChatState {
-        if (isGroup) return st
+    private suspend fun secretState(chatId: String, isGroup: Boolean, chatTimer: Int): (ChatState) -> ChatState {
+        if (isGroup) return { it }
         val origin = repository.secretChatOrigin(chatId)
         if (origin.isEmpty()) {
             val offers = repository.secretChatOffers().filter { it.chatId == chatId }.map { it.inviteId }
-            return st.copy(secretOrigin = "", secretOffers = offers)
+            return { it.copy(secretOrigin = "", secretOffers = offers) }
         }
         val peer = runCatching {
             val arr = org.json.JSONArray(repository.listGroupMembers(origin))
             (0 until arr.length()).map { arr.getJSONObject(it) }.firstOrNull { !it.optBoolean("is_self", false) }
         }.getOrNull()
-        val timer = st.chatTimerSeconds.takeIf { it > 0 } ?: SECRET_DEFAULT_TIMER.also {
+        val timer = chatTimer.takeIf { it > 0 } ?: SECRET_DEFAULT_TIMER.also {
             runCatching { repository.setChatTimer(chatId, it) }
         }
         val (secretState, secretInvite) = repository.secretChatStatus(chatId)
-        return st.copy(
+        return { st -> st.copy(
             secretOrigin = origin,
             secretWaiting = secretState != "active",
             secretState = secretState,
@@ -4385,7 +4494,7 @@ class ChatViewModel @Inject constructor(
             peerCanCall = false,
             peerCanVideo = false,
             chatTimerSeconds = timer,
-        )
+        ) }
     }
 
     suspend fun secretLinkReady(): Boolean = repository.secretChatReady(currentChatId)
@@ -4408,7 +4517,7 @@ class ChatViewModel @Inject constructor(
     fun declineSecretOffer(inviteId: String, onGone: () -> Unit = {}) {
         viewModelScope.launch {
             runCatching { repository.secretChatDecline(inviteId) }
-            _uiState.value = _uiState.value.copy(secretOffers = _uiState.value.secretOffers - inviteId)
+            _uiState.update { ui -> ui.copy(secretOffers = ui.secretOffers - inviteId) }
             if (_uiState.value.secretState == "invited") onGone()
         }
     }
@@ -4427,10 +4536,10 @@ class ChatViewModel @Inject constructor(
         val chatId = currentChatId
         if (chatId.isBlank()) return
         val enabled = !_uiState.value.noStore
-        _uiState.value = _uiState.value.copy(noStore = enabled)
+        _uiState.update { ui -> ui.copy(noStore = enabled) }
         viewModelScope.launch {
             val ok = runCatching { repository.setChatNoStore(chatId, enabled) }.isSuccess
-            if (!ok) _uiState.value = _uiState.value.copy(noStore = !enabled)
+            if (!ok) _uiState.update { ui -> ui.copy(noStore = !enabled) }
         }
     }
 
@@ -4439,7 +4548,7 @@ class ChatViewModel @Inject constructor(
         if (id.isBlank()) return
         // Optimistic local apply…
         runCatching { repository.setChatTimer(id, seconds) }
-        _uiState.value = _uiState.value.copy(chatTimerSeconds = seconds)
+        _uiState.update { ui -> ui.copy(chatTimerSeconds = seconds) }
         // …then broadcast a control message so the change syncs to the peer
  // (shared classic setting) and shows a centered notice on BOTH
         // sides. reloadMessages re-derives the value from history.
@@ -4460,7 +4569,7 @@ class ChatViewModel @Inject constructor(
                 for (msg in messages) runCatching { repository.deleteMessageLocal(msg.id) }
             }
             ConversationSnapshotCache.clear(id)
-            _uiState.value = _uiState.value.copy(messages = emptyList())
+            _uiState.update { ui -> ui.copy(messages = emptyList()) }
         }
     }
 
@@ -4544,7 +4653,7 @@ class ChatViewModel @Inject constructor(
     ) {
         if (currentChatId.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.value = _uiState.value.copy(isSending = true, error = null)
+            _uiState.update { ui -> ui.copy(isSending = true, error = null) }
             try {
                 val cap = caption?.trim()?.takeIf { it.isNotEmpty() }
                 // --- UNIFIED PIPELINE (same as Photo/Video/File/Voice/Music/Forward) ---
@@ -4559,12 +4668,12 @@ class ChatViewModel @Inject constructor(
                     repository.whisperMarkOutgoing(currentChatId, msgId, mediaType, ttlSecs.toInt(), glance)
                 }
                 if (msgId == null) {
-                    _uiState.value = _uiState.value.copy(isSending = false, error = strings.get(R.string.chat_media_send_failed))
+                    _uiState.update { ui -> ui.copy(isSending = false, error = strings.get(R.string.chat_media_send_failed)) }
                     return@launch
                 }
                 stopTyping()
                 reloadMessages()
-                _uiState.value = _uiState.value.copy(showAttachPanel = false)
+                _uiState.update { ui -> ui.copy(showAttachPanel = false) }
                 // Transfer lifecycle: Preparing → Encrypting → Publishing → (Sent|Failed).
                 transfers.onUploadPreparing(msgId)
                 val poster = when (mediaType) {
@@ -4611,12 +4720,12 @@ class ChatViewModel @Inject constructor(
                     activeUploadJobs.remove(msgId)
                 }
                 reloadMessages()
-                _uiState.value = _uiState.value.copy(isSending = false)
+                _uiState.update { ui -> ui.copy(isSending = false) }
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
+                _uiState.update { ui -> ui.copy(
                     isSending = false,
                     error = strings.get(R.string.error_with_reason, e.message ?: "")
-                )
+                ) }
             }
         }
     }
@@ -4652,6 +4761,7 @@ class ChatViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        textLane.close()
  // standard: persist the last displayed bubble list so the next open of
         // this chat paints instantly from the snapshot cache (no empty state).
         if (thread == null) ConversationSnapshotCache.put(currentChatId, _uiState.value.messages, _uiState.value.peerProfiles, _uiState.value.whispers, listStamp)
@@ -4721,6 +4831,10 @@ private val MAX_WINDOW: UInt = 5000u
 
 private val MODERATOR_ROLES = setOf("owner", "admin", "moderator")
 
+/** How long a sent text may stand in the field waiting for its bubble. */
+private const val LEAVE_WAIT_MS = 400L
+/** How far apart two re-reads of a list in a burst are. */
+private const val RELOAD_GAP_MS = 50L
 /** The longest fragment a reply quotes. */
 private const val QUOTE_MAX = 300
 

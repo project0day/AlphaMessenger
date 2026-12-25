@@ -14832,10 +14832,12 @@ impl AlphaMessengerCore {
         // is negligible (small JSON). `final_payload` is what gets encrypted
         // + published + stored in pending_sends (so flush_pending_sends
         // retries with the SAME seq-bearing payload).
+        let mut is_text = false;
         let (final_payload, outbox_seq): (Vec<u8>, Option<u64>) = {
             // Try to deserialize; if it fails (not an AlphaMessage), send as-is.
             match alpha_messages::deserialize(payload_bytes) {
                 Ok(mut msg) if msg.is_delivery_eligible() => {
+                    is_text = matches!(msg, AlphaMessage::Text { .. } | AlphaMessage::Reply { .. } | AlphaMessage::Disappearing { .. });
                     // Allocate seq (sender's own counter).
                     let own_sig_hex = self.own_sig_in(chat_id);
                     if !own_sig_hex.is_empty() && msg.seq().is_none() {
@@ -14883,6 +14885,8 @@ impl AlphaMessengerCore {
             PendingSendRepo::enqueue(&conn, chat_id, msg_id, &final_payload)
                 .map_err(|e| MessengerError::DatabaseError { description: format!("queue send: {}", e) })?
         };
+        // The row is stored and queued: the screen shows it now, not after the encryption.
+        if is_text { self.callback.on_delivery_update(msg_id, "sending"); }
         tracing::info!(
             target: "DELIVERY_TRACE",
             "SEND_ENQUEUE msg_id={} chat_id={} t_ms={} seq={:?}",

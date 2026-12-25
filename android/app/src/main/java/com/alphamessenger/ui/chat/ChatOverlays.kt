@@ -82,5 +82,10 @@ class ChatOverlays {
     /** Scheduled view: a waiting message whose media is being replaced (its id, its send time). */
     var replaceHeld by mutableStateOf<Pair<String, Long>?>(null)
 
+    /** A sent text on its way from the input field into its bubble. */
+    val flight = SendFlight()
+    /** Deleted messages folding away. */
+    val leaving = LeavingRows()
+
     fun exitSelection() { selectionMode = false; selectedIds = emptySet() }
 }

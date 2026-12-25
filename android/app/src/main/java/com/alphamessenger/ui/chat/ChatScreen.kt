@@ -1089,6 +1089,7 @@ fun ChatScreen(
     // Following the bottom is ended only by intent — the user's drag, or a
     // programmatic jump up the history — never by layout (inserts, padding).
     var followBottom by remember(chatId) { mutableStateOf(true) }
+    val bottomFollow = rememberCoroutineScope().let { scope -> remember(chatId) { BottomFollow(listState, scope) { followBottom } } }
     val listDragged by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(listState, chatId) {
         androidx.compose.runtime.snapshotFlow {
@@ -1097,7 +1098,7 @@ fun ChatScreen(
             when {
                 index == 0 -> followBottom = true
                 dragged -> followBottom = false
-                scrolling && index > 1 -> followBottom = false
+                scrolling && index > 1 && !bottomFollow.gliding -> followBottom = false
             }
         }
     }
@@ -1108,11 +1109,10 @@ fun ChatScreen(
         // From the laid-out rows: a held answer re-requests its position every frame, so the
         // requested index is the row above it, never what is on screen.
         androidx.compose.runtime.derivedStateOf {
-            listState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.index == 0 && it.offset < -endSlackPx } == true
+            listState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.index == 0 && it.offset < -endSlackPx } == true && !bottomFollow.busy
         }
     }
     // Assistant: the answer's start is held in view (see the list below).
-    var answerFollow by remember(chatId) { mutableStateOf(false) }
     val answerPin = remember(chatId) { com.alphamessenger.assistant.AnswerPin() }
     // Counter of messages that arrived while the user was scrolled up. Resets
     // when the user reaches the bottom again (either via the FAB or scroll).
@@ -1157,7 +1157,7 @@ fun ChatScreen(
         if (isSameMessage) return@LaunchedEffect
         // The assistant's rows land under an answer whose start is held: they must not pull the list down.
         if (!newest.isOutgoing && newest.id == answerPin.releasedFor) return@LaunchedEffect
-        if (answerFollow && !newest.isOutgoing) {
+        if (answerPin.follow && !newest.isOutgoing) {
             if (answerPin.key == null) listState.requestScrollToItem(0)
             return@LaunchedEffect
         }
@@ -1165,7 +1165,7 @@ fun ChatScreen(
         val newestIsOwn = newest.isOutgoing
         val atBottom = followBottom
         // At the bottom the list slides up as the message comes in; from far up, straight there.
-        if (atBottom) ScrollCoordinator.execute(listState, ScrollIntent.Arrive)
+        if (atBottom) bottomFollow.follow()
         else if (newestIsOwn) ScrollCoordinator.execute(listState, ScrollIntent.PinToBottom)
         else unreadWhileScrolled++
     }
@@ -1187,46 +1187,21 @@ fun ChatScreen(
     val typingFold = remember(chatId) { androidx.compose.animation.core.Animatable(0f) }
     // The newest message while they were typing: a newer incoming one is what they typed.
     var typingSince by remember(chatId) { mutableStateOf<String?>(null) }
-    var typingFullPx by remember(chatId) { androidx.compose.runtime.mutableIntStateOf(0) }
-    // Their message takes the row's place, in the same frame (decided here, in
-    // composition), and grows from the row's height to its own: the history above
-    // only rises, it never first drops with a folding row.
+    // Their message takes the row's place in the same frame (decided here, in composition).
     val typingReplaced = typingShown != null && state.peerActivity == null &&
         feedNewest != null && !feedNewest.isOutgoing && feedNewest.id != typingSince
-    var growId by remember(chatId) { mutableStateOf<String?>(null) }
-    var growFromPx by remember(chatId) { androidx.compose.runtime.mutableIntStateOf(0) }
-    val grow = remember(chatId) { androidx.compose.animation.core.Animatable(1f) }
-    val growScope = rememberCoroutineScope()
     LaunchedEffect(typingReplaced) {
         if (!typingReplaced) return@LaunchedEffect
-        growFromPx = kotlin.math.round(typingFullPx * typingFold.value).toInt()
-        growId = feedNewest?.id
-        grow.snapTo(0f)
         typingFold.snapTo(0f)
-        // Outside this effect: clearing the row restarts it and would cut the growth short.
-        growScope.launch {
-            grow.animateTo(1f, androidx.compose.animation.core.tween(250, easing = androidx.compose.animation.core.FastOutSlowInEasing))
-            growId = null
-        }
         typingShown = null
     }
     LaunchedEffect(state.peerActivity) {
         val now = state.peerActivity
         if (now != null) {
-            val entering = typingShown == null
-            typingShown = now
             typingSince = feedNewest?.id
-            if (entering && followBottom) {
-                // The list keeps its anchor message, so the new row lands below the screen
-                // until the list is put back on index 0 — once the row is laid out.
-                kotlinx.coroutines.withTimeoutOrNull(500) {
-                    androidx.compose.runtime.snapshotFlow {
-                        listState.firstVisibleItemIndex >= 1 ||
-                            listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key == TYPING_ROW_KEY
-                    }.first { it }
-                }
-                runCatching { listState.scrollToItem(0) }
-            }
+            // A new row comes in whole, below the messages, and the list glides up to it (BottomFollow).
+            if (typingShown == null) typingFold.snapTo(1f)
+            typingShown = now
             typingFold.animateTo(1f, androidx.compose.animation.core.tween(200))
         } else if (typingShown != null) {
             // Their message is usually a moment behind the end of "typing": wait for it,
@@ -1240,27 +1215,16 @@ fun ChatScreen(
     // List positions of messages sit one further while the typing row is in the list.
     val typingRow = typingShown != null && !typingReplaced
     val typingLead = if (typingRow) 1 else 0
-    // The message growing in the row's place (see above), read at layout time only.
-    val growInPlace: (String) -> Modifier = { id ->
-        Modifier.clipToBounds().layout { measurable, constraints ->
-            val p = measurable.measure(constraints)
-            val growing = growId == id
-            val from = if (growing) growFromPx else kotlin.math.round(typingFullPx * typingFold.value).toInt()
-            val f = if (growing) grow.value else 0f
-            val h = kotlin.math.round(from + (p.height - from) * f).toInt().coerceIn(0, p.height)
-            layout(p.width, h) { p.place(0, h - p.height) }
-        }
-    }
-    // The newest bubble comes out of the input panel's top edge and is never drawn
+    // New bubbles come out of the input panel's top edge and are never drawn
     // under its glass: whatever of it still sits below that edge is cut off. Not with the
     // floating input: every bubble passes under that pill and into the haze alike.
     val panelGapPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.roundToPx() }
-    val newestClip = Modifier.drawWithContent {
-        val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == typingLead }
+    val newestClip: (Int) -> Modifier = { row -> Modifier.drawWithContent {
+        val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == typingLead + row }
         val hidden = if (item == null || ChatPanels.floating) 0 else (-item.offset - panelGapPx).coerceAtLeast(0)
         if (hidden == 0) drawContent()
-        else clipRect(bottom = size.height - hidden) { this@drawWithContent.drawContent() }
-    }
+        else clipRect(bottom = (size.height - hidden).coerceAtLeast(0f)) { this@drawWithContent.drawContent() }
+    } }
     // The moment the list is scrolled to the bottom, badge clears.
     LaunchedEffect(isAtBottom) {
         if (isAtBottom) unreadWhileScrolled = 0
@@ -1687,10 +1651,16 @@ fun ChatScreen(
                 }
                 .let { list -> savedTag?.let { t -> state.taggedMessages ?: list.filter { t in it.myReactions } } ?: list }
                 .let { list -> if (state.isGroup && MessageFilters.words.isNotEmpty()) list.filterNot { MessageFilters.hides(it) } else list }
+                .let { list -> overlays.leaving.keep(list, state.messages, listState, live = !isAssistant && state.historyFresh) }
             ChatScrollMemory.openWhereLeft(
                 chatCtx, viewModel.scrollKey(chatId), overlays, listState, rendered, typingLead, state.historyFresh,
                 skip = focusMessageId != null || scheduledMode || savedTag != null || viewModel.attention.value?.let { it.chatId == chatId && it.unreadFrom != null } == true,
             )
+            androidx.compose.runtime.SideEffect {
+                overlays.leaving.onShown(rendered, state.messages)
+                overlays.flight.onRows(rendered, bottomFollow)
+                bottomFollow.onRows(rendered, typingLead, held = listDragged || (isAssistant && answerPin.follow))
+            }
             // Assistant: a reversed list keeps its bottom still, so a growing answer pushes
             // its own start up and away. Once that start reaches the top, the row above it
             // is placed in the measure pass itself (no correction a frame later), so the
@@ -1705,25 +1675,26 @@ fun ChatScreen(
             if (isAssistant) {
                 LaunchedEffect(listState) {
                     listState.interactionSource.interactions.collect {
-                        if (it is androidx.compose.foundation.interaction.DragInteraction.Start) answerFollow = false
+                        if (it is androidx.compose.foundation.interaction.DragInteraction.Start) answerPin.follow = false
                     }
                 }
                 LaunchedEffect(answering) {
                     if (!answering) return@LaunchedEffect
-                    answerPin.key = null
-                    answerFollow = true
+                    answerPin.restart()
                     // New rows go in below the message the list was holding on to: bring them up.
                     answerPin.ownScroll = true
                     try { listState.scrollToItem(0) } finally { answerPin.ownScroll = false }
                 }
+                com.alphamessenger.assistant.MadeArrival(answerPin, rendered, listState, isAtBottom)
                 // Run where the list is composed and on every frame that lets letters in: those
                 // frames grow the answer without composing the screen.
                 val holdAnswer: () -> Unit = hold@{
-                    if (answerFollow && listState.isScrollInProgress && !answerPin.ownScroll) answerFollow = false
-                    if (!answerFollow) {
+                    if (answerPin.follow && listState.isScrollInProgress && !answerPin.ownScroll && !bottomFollow.gliding) answerPin.follow = false
+                    if (!answerPin.follow) {
                         answerPin.key = null
                         return@hold
                     }
+                    if (answerPin.holdsEnd(listState, rendered)) return@hold
                     val info = listState.layoutInfo
                     val viewport = info.viewportSize.height - listBottomPadPx
                     // Held from the first frame, decided from the rows alone (no look at the last
@@ -1751,9 +1722,9 @@ fun ChatScreen(
                     holdAnswer()
                     // Written and shown: held for this frame once more, then the list is the user's. The
                     // "new message" effect runs after this, so it is told which message not to scroll to.
-                    if (answerFollow && !answering && !revealing && assistantShown == null) {
+                    if (answerPin.follow && !answering && !revealing && assistantShown == null) {
                         answerPin.releasedFor = state.messages.lastOrNull()?.id
-                        answerFollow = false
+                        answerPin.follow = false
                     }
                 }
             }
@@ -1915,14 +1886,14 @@ fun ChatScreen(
                     item(key = TYPING_ROW_KEY, contentType = "typing") {
                         // Unfolds from the bottom edge and folds back when they stop.
                         Box(
-                            Modifier.fillMaxWidth().clipToBounds()
+                            Modifier.fillMaxWidth().then(if (channelMode) Modifier else newestClip(-1)).clipToBounds()
                                 .layout { measurable, constraints ->
                                     val p = measurable.measure(constraints)
                                     val h = kotlin.math.round(p.height * typingFold.value).toInt()
                                     layout(p.width, h) { p.place(0, h - p.height) }
                                 }
                                 .graphicsLayer { alpha = typingFold.value },
-                        ) { Box(Modifier.onSizeChanged { typingFullPx = it.height }) { PresenceBar(activity, state.isGroup, colors) } }
+                        ) { PresenceBar(activity, state.isGroup, colors) }
                     }
                 }
                 itemsIndexed(
@@ -1973,8 +1944,8 @@ fun ChatScreen(
                     // OLDEST message of each calendar day. The "older" neighbour is the
                     // NEXT item in the reversed list. Same MessageDayClassifier the
                     // floating badge uses — one source of truth, no divergent logic.
-                    val older = rendered.getOrNull(index + 1)
-                    val showDateDivider = MessageDayClassifier.needsDivider(older?.timestamp, msg.timestamp)
+                    val older = overlays.leaving.olderOf(rendered, index)
+                    val showDateDivider = !overlays.leaving.has(msg.id) && MessageDayClassifier.needsDivider(older?.timestamp, msg.timestamp)
                     // Sender header / avatar only on the first bubble of a run
                     // from this sender (incoming groups only).
                     val showSender = !msg.isConsecutive && !channelMode
@@ -2012,6 +1983,7 @@ fun ChatScreen(
                     androidx.compose.foundation.layout.Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(overlays.leaving.fold(msg.id))
                             .then(if (WAVE_DIAG) Modifier.phaseProbe() else Modifier),
                     ) {
                     if (WAVE_DIAG) {
@@ -2109,6 +2081,7 @@ fun ChatScreen(
                             com.alphamessenger.ui.channel.LocalInDiscussion provides (state.discussion != null),
                             com.alphamessenger.ui.components.LocalAdminSenders provides (if (state.discussion != null) state.adminSenders else emptySet()),
                             com.alphamessenger.ui.chat.text.LocalTextFade provides revealed?.fade,
+                            LocalSendFlight provides overlays.flight.of(msg.id),
                         ) {
                         val reportBubble = remember(msg.id) {
                             { s: BubbleSpot ->
@@ -2121,8 +2094,7 @@ fun ChatScreen(
                             val r = it.boundsInRoot()
                             messageBounds[msg.id] = r
                             if (actionSheetMsg?.id == msg.id && menuRow != (msg.id to r)) menuRow = msg.id to r
-                        }.then(if (index == 0 && !channelMode) newestClip else Modifier)
-                            .then(if (index == 0 && (growId == msg.id || typingReplaced)) growInPlace(msg.id) else Modifier)) {
+                        }.then(if (index < 4 && !channelMode) newestClip(index) else Modifier)) {
                         MessageBubble(
                             message = shown,
                             showSender = showSender,
@@ -2495,7 +2467,11 @@ fun ChatScreen(
                                 state.pendingForward.isNotEmpty() -> {
                                     viewModel.sendForward(state.inputText)
                                 }
-                                else -> schedulable { sendComposerText() }
+                                else -> {
+                                    if (!scheduledMode && !isAssistant && isAtBottom && !newestEndHidden)
+                                        overlays.flight.launch(v2State.field, state.inputText, state.messages)
+                                    schedulable { sendComposerText() }
+                                }
                             }
                         },
                         onAttach = {
@@ -2628,6 +2604,7 @@ fun ChatScreen(
             )
             }
         }
+        overlays.flight.Sky(Modifier.fillMaxSize())
         } // end wallpaper Box
     }
 
@@ -4962,6 +4939,7 @@ private fun MessageBubble(
                     maxWidth = com.alphamessenger.ui.channel.LocalChannelPostWidth.current ?: BubbleTokens.textBubbleMaxWidth(isGroup && !message.isOutgoing),
                     onTap = onTap,
                     onLongPress = onLongPress,
+                    flight = LocalSendFlight.current,
                 ),
                 senderName = run {
                     val showName = showSender && isGroup && !message.isOutgoing
@@ -5607,7 +5585,7 @@ private fun CompactBubbleLayout(
             if (quotedReply != null) {
                 Box(modifier = Modifier.layoutId("reply")) { quotedReply() }
             }
-            Box(modifier = Modifier.layoutId("text")) {
+            Box(modifier = Modifier.layoutId("text").then(LocalSendFlight.current?.landing() ?: Modifier)) {
                 messageText { textLayoutResult = it }
             }
             if (reactions != null) {

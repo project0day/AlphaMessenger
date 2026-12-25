@@ -53,11 +53,13 @@ fun Modifier.bubbleShell(
      * text many screens tall it stalled every scroll frame; padded content needs no clip.
      */
     clipContent: Boolean = registerId != null,
+    /** The bubble's way from the input field, while it is on it. */
+    flight: com.alphamessenger.ui.chat.SendFlight? = null,
 ): Modifier = if (LocalBubbleFilled.current) bubbleShellOf(
     isOutgoing, bubbleShape, Color.Transparent, maxWidth, onTap, onLongPress, contentPadding, registerId, null, clipContent,
 ) else bubbleShellOf(
     isOutgoing, bubbleShape, bubbleColor, maxWidth, onTap, onLongPress, contentPadding, registerId,
-    bubbleBrush(isOutgoing, bubbleColor), clipContent,
+    bubbleBrush(isOutgoing, bubbleColor), clipContent, flight,
 )
 
 /** Inside a bubble that already paints its shape (a quote above media): the inner shell draws no fill. */
@@ -77,6 +79,7 @@ private fun bubbleBrush(isOutgoing: Boolean, bubbleColor: Color): androidx.compo
         cs.outBubbleBrush?.takeIf { bubbleColor == cs.outBubble }
     } else null
 
+@androidx.compose.runtime.Composable
 private fun Modifier.bubbleShellOf(
     @Suppress("UNUSED_PARAMETER") isOutgoing: Boolean,
     bubbleShape: Shape,
@@ -88,8 +91,10 @@ private fun Modifier.bubbleShellOf(
     registerId: String?,
     fill: androidx.compose.ui.graphics.Brush?,
     clipContent: Boolean,
+    flight: com.alphamessenger.ui.chat.SendFlight? = null,
 ): Modifier = this
     .widthIn(max = maxWidth)
+    .then(flight?.shell(bubbleShape, fill ?: androidx.compose.ui.graphics.SolidColor(bubbleColor)) ?: Modifier)
     .then(
         if (registerId != null) Modifier.onGloballyPositioned {
             com.alphamessenger.ui.chat.media.MediaSourceRegistry.put(registerId, it.boundsInWindow())
@@ -99,8 +104,8 @@ private fun Modifier.bubbleShellOf(
         when {
             clipContent -> Modifier.clipDrawing(bubbleShape)
                 .then(if (fill != null) Modifier.background(fill) else Modifier.background(bubbleColor))
-            fill != null -> Modifier.bubblePaint(bubbleShape, fill)
-            bubbleColor.alpha > 0f -> Modifier.bubblePaint(bubbleShape, androidx.compose.ui.graphics.SolidColor(bubbleColor))
+            fill != null -> Modifier.bubblePaint(bubbleShape, fill, flight)
+            bubbleColor.alpha > 0f -> Modifier.bubblePaint(bubbleShape, androidx.compose.ui.graphics.SolidColor(bubbleColor), flight)
             else -> Modifier
         },
     )
@@ -118,7 +123,11 @@ private fun Modifier.bubbleShellOf(
  * background: a hairline. So only bubbles tall enough to need it are cut, and an opaque
  * middle reaches under the bands (a translucent one cannot overlap without a darker strip).
  */
-private fun Modifier.bubblePaint(shape: Shape, brush: androidx.compose.ui.graphics.Brush): Modifier = drawWithCache {
+private fun Modifier.bubblePaint(
+    shape: Shape,
+    brush: androidx.compose.ui.graphics.Brush,
+    flight: com.alphamessenger.ui.chat.SendFlight?,
+): Modifier = drawWithCache {
     val outline = shape.createOutline(size, layoutDirection, this)
     // One shader for the whole bubble, so a gradient runs across the pieces unbroken.
     val paint = (brush as? androidx.compose.ui.graphics.ShaderBrush)
@@ -128,7 +137,7 @@ private fun Modifier.bubblePaint(shape: Shape, brush: androidx.compose.ui.graphi
     val bottom = caps?.let { kotlin.math.floor(size.height - it.second) } ?: 0f
     val opaque = (brush as? androidx.compose.ui.graphics.SolidColor)?.value?.alpha == 1f
     if (outline !is androidx.compose.ui.graphics.Outline.Generic || caps == null || size.height < SPLIT_PX) {
-        return@drawWithCache onDrawBehind { drawOutline(outline, paint) }
+        return@drawWithCache onDrawBehind { if (flight?.paintsFill != true) drawOutline(outline, paint) }
     }
     val overlap = if (opaque) 1f else 0f
     fun band(from: Float, to: Float) = androidx.compose.ui.graphics.Path().apply {
@@ -142,6 +151,7 @@ private fun Modifier.bubblePaint(shape: Shape, brush: androidx.compose.ui.graphi
     val tail = band(bottom, size.height)
     val middle = band(top, bottom).getBounds()
     onDrawBehind {
+        if (flight?.paintsFill == true) return@onDrawBehind
         drawRect(
             paint,
             androidx.compose.ui.geometry.Offset(middle.left, middle.top - overlap),

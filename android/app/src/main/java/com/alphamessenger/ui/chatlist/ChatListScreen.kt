@@ -570,7 +570,7 @@ fun ChatListScreen(
         snackbarHost = {
             SnackbarHost(
                 snackbarHostState,
-                Modifier.navigationBarsPadding().padding(bottom = if (dockShown && !TabDockPrefs.top) 84.dp else 12.dp),
+                Modifier.navigationBarsPadding().padding(bottom = if (!TabDockPrefs.top) 84.dp else 12.dp),
             )
         },
     ) { inner ->
