@@ -4,6 +4,7 @@ import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.MotionDurationScale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -84,6 +85,7 @@ internal class BottomFollow(
 
     /** A critically damped spring to the bottom, measured anew every frame. */
     private suspend fun ScrollScope.glide() {
+        val pace = OMEGA / motionScale()
         while (true) {
             val now = withFrameNanos { it }
             val dt = ((now - frameAt) / 1e9f).takeIf { it in 0.001f..0.05f } ?: 0.008f
@@ -93,10 +95,10 @@ internal class BottomFollow(
             val view = list.layoutInfo.viewportSize.height.toFloat()
             // Far behind (a long absence of frames, a big batch): the last screen is glided over.
             if (view > 0f && left > view) left += scrollBy(view - left)
-            val pull = OMEGA * left - speed
-            val fade = exp(-OMEGA * dt)
+            val pull = pace * left - speed
+            val fade = exp(-pace * dt)
             val rest = (left + pull * dt) * fade
-            speed = (OMEGA * (left + pull * dt) - pull).coerceAtLeast(0f) * fade
+            speed = (pace * (left + pull * dt) - pull).coerceAtLeast(0f) * fade
             scrollBy(-(left - rest).coerceIn(minOf(1f, left), left))
         }
     }
@@ -116,3 +118,7 @@ internal class BottomFollow(
         const val LOOK = 80
     }
 }
+
+/** The system's animation speed, which motion driven by bare frames has to apply itself. */
+internal suspend fun motionScale(): Float =
+    (currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f).coerceAtLeast(0.05f)

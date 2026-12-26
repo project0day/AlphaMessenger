@@ -162,6 +162,7 @@ class SendFlight {
             try {
                 val asked = withFrameNanos { it }
                 var last = asked
+                val whole = FLIGHT_NS * motionScale()
                 var from = 0L
                 while (true) {
                     val t = withFrameNanos { it }
@@ -171,7 +172,7 @@ class SendFlight {
                         continue
                     }
                     if (from == 0L) from = last
-                    progress = ((t - from) / FLIGHT_NS).coerceAtMost(1f)
+                    progress = ((t - from) / whole).coerceAtMost(1f)
                     now.field.setHintTextColor(ColorUtils.setAlphaComponent(now.hint, (android.graphics.Color.alpha(now.hint) * progress).toInt()))
                     if (progress >= 1f) break
                 }
