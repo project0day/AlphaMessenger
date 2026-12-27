@@ -17,6 +17,7 @@ The core is written in Rust; the app is native Android.
 ![Post-quantum](https://img.shields.io/badge/PQ-X25519%20%2B%20ML--KEM--768-2E7D32)
 ![Nostr](https://img.shields.io/badge/network-Nostr-8E44AD)
 ![Tor](https://img.shields.io/badge/Tor-built--in-7D4698?logo=torproject&logoColor=white)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/project0day)
 
 [Download](https://github.com/project0day/AlphaMessenger/releases) · [Under the hood](#under-the-hood) · [What others can see](#what-others-can-see) · [Build](#build-it-yourself) · [Security](SECURITY.md)
 
@@ -142,6 +143,20 @@ Issues and pull requests are welcome. Please open an issue to discuss a larger c
 ## Security
 
 Found a vulnerability? Please report it privately, as described in [SECURITY.md](SECURITY.md). Do not open a public issue for it.
+
+## Support
+
+Alpha is free and has no ads. If you like it, you can buy me a coffee:
+
+[![Support me on Ko-fi](https://img.shields.io/badge/Support_me_on_Ko--fi-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/project0day)
+
+Or send crypto:
+
+| Coin | Address |
+|---|---|
+| Ethereum (ETH) | `0xfFf9ADb3C3043B1ACdbA7A03390d3d290466698f` |
+| Bitcoin (BTC) | `bc1qlp2l088jrcj9k970ngrdst2y6ep7st3pqydnt7` |
+| Gram (TON) | `UQAvfvh141q7M2ZmPE6YCmTFQW6pdoUXVTGrM2YBpt4iqOBF`<br>Comment, required: `126120282` |
 
 ## License
 
